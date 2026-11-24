@@ -6,7 +6,9 @@
 # imagen; no entra acá.
 
 # ── Stage 1: compile ─────────────────────────────────────────────────────────
-FROM maven:3.9-eclipse-temurin-21-alpine AS build
+# KAN-1771 (multi-arch): Maven corre SIEMPRE en la arquitectura del builder ($BUILDPLATFORM); el jar
+# no depende de la CPU. Sin esto `--platform linux/arm64` correría Maven bajo QEMU (~10x más lento).
+FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21-alpine AS build
 WORKDIR /src
 COPY pom.xml .
 RUN mvn -B -q -ntp dependency:go-offline || true
@@ -37,8 +39,10 @@ ARG GIT_COMMIT_SHORT=""
 LABEL life-engine.commit="${GIT_COMMIT_SHORT}" \
       life-engine.version="${GIT_COMMIT_SHORT:+sha-}${GIT_COMMIT_SHORT}"
 
-RUN addgroup -S cryptobot && adduser -S -u 10001 cryptobot -G cryptobot
-USER cryptobot
+# KAN-1771: la etapa final no ejecuta ningún RUN (sólo COPY/metadata) para que buildx arme arm64 sin
+# emulación. uid:gid numéricos 10001:10001 = lo que impone k8s (runAsUser/fsGroup 10001) y satisfacen
+# runAsNonRoot sin /etc/passwd. Agregar un RUN acá vuelve a necesitar QEMU para arm64.
+USER 10001:10001
 WORKDIR /app
 
 COPY --from=build /src/target/cryptobot-service-*.jar app.jar

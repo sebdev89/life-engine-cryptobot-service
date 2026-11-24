@@ -1,5 +1,7 @@
 # cryptobot-signer — the only container with a key. Mount the keypair read-only; never bake it in.
-FROM maven:3.9-eclipse-temurin-21 AS build
+# KAN-1771 (multi-arch): Maven corre SIEMPRE en la arquitectura del builder ($BUILDPLATFORM); el jar
+# no depende de la CPU. Sin esto `--platform linux/arm64` correría Maven bajo QEMU (~10x más lento).
+FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /src
 COPY pom.xml .
 RUN mvn -B -q -ntp dependency:go-offline || true
@@ -17,10 +19,12 @@ ARG GIT_COMMIT_TIME=""
 ENV GIT_COMMIT=${GIT_COMMIT} \
     GIT_BRANCH=${GIT_BRANCH} \
     GIT_COMMIT_TIME=${GIT_COMMIT_TIME}
-RUN addgroup -S signer && adduser -S -u 10002 signer -G signer
+# KAN-1771: la etapa final no ejecuta ningún RUN (sólo COPY/metadata) para que buildx arme arm64 sin
+# emulación. uid:gid numéricos 10002:10002 = lo que impone k8s (runAsUser/fsGroup 10002) y satisfacen
+# runAsNonRoot sin /etc/passwd. Agregar un RUN acá vuelve a necesitar QEMU para arm64.
 WORKDIR /app
 COPY --from=build /src/target/cryptobot-signer-*.jar app.jar
-USER signer
+USER 10002:10002
 EXPOSE 8096
 HEALTHCHECK --interval=10s --timeout=5s --start-period=40s --retries=5 \
   CMD wget -qO- http://localhost:8096/actuator/health || exit 1

@@ -285,6 +285,9 @@ jobs:
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
+          # KAN-1771: índice linux/amd64 + linux/arm64 (Mac M1 = nodo PROD). Sin QEMU: los Dockerfiles
+          # compilan en $BUILDPLATFORM y la etapa final no tiene RUN. El digest es el del índice.
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -299,6 +302,17 @@ jobs:
           # (el último en exportar gana y los otros dos arrancan fríos en el próximo run).
           cache-from: type=gha,scope=${{ matrix.module }}
           cache-to: type=gha,mode=max,scope=${{ matrix.module }}
+
+      # KAN-1771: verificado, no asumido: si el índice no lista las dos plataformas, corta antes de
+      # publicar el digest.
+      - name: Verificar manifest list (linux/amd64 + linux/arm64)
+        env:
+          REF: ghcr.io/${{ github.repository_owner }}/${{ matrix.package }}@${{ steps.build.outputs.digest }}
+        run: |
+          docker buildx imagetools inspect "$REF" | tee "$RUNNER_TEMP/imagetools.txt"
+          for p in linux/amd64 linux/arm64; do
+            grep -Eq "Platform: +${p}\$" "$RUNNER_TEMP/imagetools.txt" || { echo "::error::falta ${p} en ${REF}"; exit 1; }
+          done
 
       # T9: publish the digest of the image we just pushed. build-push-action reports the
       # immutable digest in steps.build.outputs.digest — surface it in the run summary (gh run view),
