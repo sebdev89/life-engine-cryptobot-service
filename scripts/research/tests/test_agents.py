@@ -1,4 +1,4 @@
-import importlib.util, json, os, pathlib, subprocess, sys, tempfile, unittest
+import importlib.util, json, os, pathlib, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 PATH = pathlib.Path(__file__).parent.parent / "agents.py"
@@ -146,6 +146,18 @@ except a.Refused: pass"""
                     agents.free_of_charge(agent)
                 with answer(bad), self.assertRaises(agents.Refused):
                     agents.free_of_charge(agent)
+
+    @unittest.skipUnless(shutil.which("bwrap"), "no bwrap here")
+    def test_codex_starts_where_the_home_is_not_there(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as folder:
+            (pathlib.Path(home) / ".codex").mkdir()
+            (pathlib.Path(home) / "holdout.csv").write_text("secret")
+            with mock.patch.object(agents.pathlib.Path, "home", return_value=pathlib.Path(home)):
+                command = agents.hidden(folder, ["ls", "-A", home])
+            p = subprocess.run(command, capture_output=True, text=True)
+        if "Permission denied" in p.stderr or "Operation not permitted" in p.stderr:
+            self.skipTest("namespaces are closed on this machine")
+        self.assertEqual(p.stdout.split(), [".codex"], p.stderr)
 
     def test_daily_limit(self):
         with mock.patch.dict(agents.DAILY_CALLS, local=1), self.answers("x", "x"):

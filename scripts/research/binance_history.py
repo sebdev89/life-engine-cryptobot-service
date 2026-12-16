@@ -21,6 +21,7 @@ PEGGED = set("USDC BUSD TUSD USDP PAX FDUSD DAI SUSD USDS USDSB USDSOLD UST USTC
 LEVERAGED = re.compile(r"(UP|DOWN|BULL|BEAR)$")
 NOT_LEVERAGED = {"JUP", "SUPER", "SYRUP", "PUMP", "UP"}
 UNIVERSE_SIZE = 20
+HOLDOUT_FROM = "2025-06"  # from here on nothing is for research: it goes to another folder, opened once per finalist
 MIN_HISTORY = 200   # candles a market needs before a month starts, the longest look-back of the strategies
 VOLUME_DAYS = 30
 MIN_VOLUME = 1_000_000  # USD a day, median: below it the simulated fills would be fiction
@@ -208,12 +209,19 @@ def build(data):
             if i:
                 before = parts[i - 1][-1]
                 splits.append([symbol, before[0], part[0][0], round(float(part[0][1]) / float(before[4]), 6)])
-    text = "".join(f"{a},{','.join(map(str, c))}\n" for a in sorted(panel) for c in panel[a])
+    cut, lines = start_of(HOLDOUT_FROM), lambda keep: "".join(f"{a},{','.join(map(str, c))}\n" for a in sorted(panel) for c in panel[a] if keep(c[0]))
+    sealed = lines(lambda t: t >= cut)
+    text = lines(lambda t: t < cut)
     for old in ("manifest.json", "panel-1d.csv.gz", "universe.csv"):  # the manifest goes first and comes back last
         (data / old).unlink(missing_ok=True)
-    with open(data / "panel-1d.csv.gz", "wb") as f, gzip.GzipFile(fileobj=f, mode="wb", mtime=0, filename="") as z:
-        z.write(text.encode())
-    rows = universe(panel)
+    vault = data / "holdout"
+    vault.mkdir(mode=0o700, exist_ok=True)
+    (vault / "holdout-1d.csv.gz").unlink(missing_ok=True)
+    for path, content in ((data / "panel-1d.csv.gz", text), (vault / "holdout-1d.csv.gz", sealed)):
+        with open(path, "wb") as f, gzip.GzipFile(fileobj=f, mode="wb", mtime=0, filename="") as z:
+            z.write(content.encode())
+    (vault / "holdout-1d.csv.gz").chmod(0o400)
+    rows = universe({a: before for a, c in panel.items() if (before := [x for x in c if x[0] < cut])})
     incomplete = {s: e["monthsNotArchived"] for s, e in sorted(index.items()) if e["monthsNotArchived"]}
     bad = sorted({r[2] for r in rows if r[2].split("#")[0] + "USDT" in incomplete})
     if bad:
@@ -223,7 +231,8 @@ def build(data):
     iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%d")
     manifest = {
         "source": "data.binance.vision spot monthly klines 1d", "columns": "asset,epochSecond,open,high,low,close,quoteVolume",
-        "panelSha256": hashlib.sha256(text.encode()).hexdigest(), "archivesSha256": sources.hexdigest(),
+        "panelSha256": hashlib.sha256(text.encode()).hexdigest(), "holdoutFrom": HOLDOUT_FROM,
+        "holdoutSha256": hashlib.sha256(sealed.encode()).hexdigest(), "candlesForResearch": text.count("\n"), "archivesSha256": sources.hexdigest(),
         "universeSha256": hashlib.sha256((data / "universe.csv").read_bytes()).hexdigest(),
         "markets": len(index), "assets": len(panel), "candles": sum(map(len, panel.values())),
         "from": iso(min(c[0][0] for c in panel.values())), "to": iso(last),

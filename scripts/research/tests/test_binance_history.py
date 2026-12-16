@@ -114,6 +114,13 @@ class HistoryTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             bh.load(data)
 
+    def test_the_holdout_never_reaches_the_research_panel(self):
+        data = self.folder({"AAAUSDT": {"AAAUSDT-1d-2023-01.zip": [candle(0), candle(30)], "AAAUSDT-1d-2023-02.zip": [candle(31), candle(32)]}})
+        with mock.patch.object(bh, "HOLDOUT_FROM", "2023-02"):
+            bh.build(data)
+        self.assertLess(max(t for c in bh.load(data).values() for t in c), bh.start_of("2023-02"))
+        self.assertEqual(bh.gzip.decompress((data / "holdout/holdout-1d.csv.gz").read_bytes()).count(b"\n"), 2)
+
     def test_a_first_coin_keeps_its_name_when_the_ticker_is_reused(self):
         data = self.folder({"LUNAUSDT": {"LUNAUSDT-1d-2023-01.zip": [candle(0), candle(1), candle(20, 5)]}})
         bh.build(data)

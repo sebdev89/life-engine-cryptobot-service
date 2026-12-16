@@ -15,7 +15,7 @@ public final class Statistics {
 
     private Statistics() {}
 
-    static double mean(double[] x) {
+    public static double mean(double[] x) {
         double s = 0;
         for (double v : x) {
             s += v;

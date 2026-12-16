@@ -1,0 +1,181 @@
+[
+ {
+  "title": "Own momentum, one and three months",
+  "family": "momentum",
+  "why": "Information and attention spread slowly, so what rose over a month and over a quarter tends to keep rising for weeks.",
+  "counterparty": "Holders who sell winners too early.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [
+   "doi:10.1093/rapstu/raag011"
+  ],
+  "universeTop": 10,
+  "signal": {
+   "kind": "return_sign",
+   "lookbackDays": 90,
+   "secondDays": 30,
+   "enter": 0,
+   "exit": 0,
+   "hold": 0
+  },
+  "sizing": "equal",
+  "rebalanceDays": 1
+ },
+ {
+  "title": "Above the 200-day average",
+  "family": "trend",
+  "why": "Long falls in crypto feed on forced sales, so staying out below a slow average avoids most of them at the price of late entries.",
+  "counterparty": "Leveraged holders who are liquidated on the way down.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [],
+  "universeTop": 10,
+  "signal": {
+   "kind": "above_average",
+   "lookbackDays": 200,
+   "secondDays": 0,
+   "enter": 0,
+   "exit": 0,
+   "hold": 0
+  },
+  "sizing": "equal",
+  "rebalanceDays": 1
+ },
+ {
+  "title": "Average of 20 days over 50",
+  "family": "trend",
+  "why": "A fast average above a slow one marks a move that has lasted weeks, long enough for slow money to still be arriving.",
+  "counterparty": "Traders who bet on an early reversal.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [
+   "doi:10.1017/s0022109024000747"
+  ],
+  "universeTop": 10,
+  "signal": {
+   "kind": "average_cross",
+   "lookbackDays": 20,
+   "secondDays": 50,
+   "enter": 0,
+   "exit": 0,
+   "hold": 0
+  },
+  "sizing": "equal",
+  "rebalanceDays": 1
+ },
+ {
+  "title": "Channel breakout 55/20",
+  "family": "breakout",
+  "why": "A new high over eight weeks leaves nobody with losses waiting to sell at cost, which removes supply above the price.",
+  "counterparty": "Sellers who anchor on the old range.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [],
+  "universeTop": 20,
+  "signal": {
+   "kind": "channel_breakout",
+   "lookbackDays": 55,
+   "secondDays": 20,
+   "enter": 0,
+   "exit": 0,
+   "hold": 0
+  },
+  "sizing": "inverse_volatility",
+  "rebalanceDays": 1
+ },
+ {
+  "title": "Breakout out of calm",
+  "family": "breakout",
+  "why": "Very low volatility means little disagreement and small positions; when the range breaks, positions have to be built at once.",
+  "counterparty": "Sellers of volatility who cover.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [],
+  "universeTop": 20,
+  "signal": {
+   "kind": "volatility_squeeze",
+   "lookbackDays": 20,
+   "secondDays": 20,
+   "enter": 20,
+   "exit": 0,
+   "hold": 0
+  },
+  "sizing": "equal",
+  "rebalanceDays": 1
+ },
+ {
+  "title": "The three strongest of the quarter (control)",
+  "family": "momentum",
+  "why": "Control. Momentum between coins was almost absent in the most demanding study available, so this one is expected to fail.",
+  "counterparty": "Holders who rotate into laggards.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [
+   "doi:10.1093/rapstu/raag011"
+  ],
+  "universeTop": 20,
+  "signal": {
+   "kind": "relative_strength",
+   "lookbackDays": 90,
+   "secondDays": 0,
+   "enter": 0,
+   "exit": 0,
+   "hold": 3
+  },
+  "sizing": "equal",
+  "rebalanceDays": 7
+ },
+ {
+  "title": "RSI 30/50 (control)",
+  "family": "mean_reversion",
+  "why": "Control. Buying what fell the most, without a trend filter, already failed on SOL in the first laboratory.",
+  "counterparty": "Holders who sell in a panic.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [],
+  "universeTop": 10,
+  "signal": {
+   "kind": "rsi",
+   "lookbackDays": 14,
+   "secondDays": 0,
+   "enter": 30,
+   "exit": 50,
+   "hold": 0
+  },
+  "sizing": "equal",
+  "rebalanceDays": 1
+ },
+ {
+  "title": "Short pullback in a rising trend",
+  "family": "mean_reversion",
+  "why": "In a rising market a quick fall is more often a need for cash than news, and the buyers of the trend are still there.",
+  "counterparty": "Short-term holders who need to sell now.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [],
+  "universeTop": 20,
+  "signal": {
+   "kind": "pullback_in_trend",
+   "lookbackDays": 5,
+   "secondDays": 100,
+   "enter": 35,
+   "exit": 60,
+   "hold": 0
+  },
+  "sizing": "equal",
+  "rebalanceDays": 1
+ },
+ {
+  "title": "Rotation between the two largest",
+  "family": "relative_value",
+  "why": "The two largest coins share most of their drivers, so a stretched ratio between them comes back unless one changed for good.",
+  "counterparty": "Late buyers of whichever just outperformed.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [
+   "https://doaj.org/article/8fbfa5ffeaae44a5a4c635f23f5ca05c"
+  ],
+  "universeTop": 2,
+  "signal": {
+   "kind": "ratio_zscore",
+   "lookbackDays": 60,
+   "secondDays": 0,
+   "enter": 1.5,
+   "exit": 0.5,
+   "hold": 0
+  },
+  "sizing": "equal",
+  "rebalanceDays": 1
+ }
+]
