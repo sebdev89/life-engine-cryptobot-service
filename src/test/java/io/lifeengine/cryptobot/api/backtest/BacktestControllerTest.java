@@ -185,6 +185,23 @@ class BacktestControllerTest {
     }
 
     @Test
+    void aVersionedStrategyRunsAsRegisteredOrNotAtAll() {
+        String from = FROM.toString();
+        String to = FROM.plusSeconds(4 * 3600).toString();
+        String token = signJwt(List.of("RUNTIME_OPERATOR"));
+        post(Map.of("strategy", "hold-sol@1", "from", from, "to", to), token)
+                .expectStatus().isOk().expectBody().jsonPath("$.report.strategy.finalUsd").isEqualTo(1600.0);
+        Map.of("unknown strategy version", Map.<String, Object>of("strategy", "donchian@99", "from", from, "to", to),
+                        "frozen parameters", Map.<String, Object>of("strategy", "band-rebalance@1", "from", from, "to", to, "bandBps", 900),
+                        "runs on candles of 86400s", Map.<String, Object>of("strategy", "donchian@1", "from", from, "to", to, "granularitySeconds", 3600),
+                        // the fake source has no candle before FROM: it says so instead of deciding blind
+                        "needs 250 candles before from", Map.<String, Object>of("strategy", "donchian@1", "from", from, "to", to))
+                .forEach((message, body) -> post(body, token)
+                        .expectStatus().isBadRequest()
+                        .expectBody().jsonPath("$.message").value(org.hamcrest.Matchers.containsString(message)));
+    }
+
+    @Test
     void withoutATokenIs401() {
         post(Map.of("strategy", "hold-sol", "from", FROM.toString(), "to", FROM.plusSeconds(4 * 3600).toString()), null)
                 .expectStatus().isUnauthorized();

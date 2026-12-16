@@ -9,6 +9,8 @@ import io.lifeengine.cryptobot.trading.backtest.Backtester;
 import io.lifeengine.cryptobot.trading.backtest.FeeModel;
 import io.lifeengine.cryptobot.trading.backtest.PriceBar;
 import io.lifeengine.cryptobot.trading.backtest.Strategies;
+import io.lifeengine.cryptobot.trading.backtest.StrategyRegistry;
+import io.lifeengine.cryptobot.trading.backtest.StrategySpec;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
@@ -51,11 +53,13 @@ public class BacktestService {
 
     public Mono<Run> run(Request request) {
         BacktestStrategy strategy;
+        StrategySpec spec;
         FeeModel fees;
         boolean stock;
         try {
             stock = isStock(request.market());
-            strategy = strategyOf(request);
+            spec = StrategyRegistry.find(request.strategy()).orElse(null);
+            strategy = spec == null ? strategyOf(request) : versioned(spec, request, stock);
             FeeModel defaults = stock ? STOCK_FEES : FeeModel.DEFAULT;
             fees = new FeeModel(
                     request.feeBps() == null ? defaults.feeBps() : request.feeBps(),
@@ -70,15 +74,36 @@ public class BacktestService {
             return Mono.error(ex);
         }
         BigDecimal initialUsd = request.initialUsd() == null ? new BigDecimal("1000") : request.initialUsd();
-        return stock ? stock(request, strategy, fees, initialUsd) : crypto(request, strategy, fees, initialUsd);
+        return stock ? stock(request, strategy, fees, initialUsd) : crypto(request, strategy, spec, fees, initialUsd);
     }
 
-    private Mono<Run> crypto(Request request, BacktestStrategy strategy, FeeModel fees, BigDecimal initialUsd) {
-        Duration granularity = Duration.ofSeconds(request.granularitySeconds() == null ? 3_600 : request.granularitySeconds());
+    /** A versioned strategy runs as registered: no knobs, its own candle size, and crypto only for now. */
+    private static BacktestStrategy versioned(StrategySpec spec, Request r, boolean stock) {
+        if (r.targetSolWeight() != null || r.bandBps() != null || r.dcaAmountUsd() != null || r.dcaEveryBars() != null) {
+            throw new IllegalArgumentException(spec.ref() + " has frozen parameters; another value is another version");
+        }
+        if (r.granularitySeconds() != null && r.granularitySeconds() != spec.timeframe().toSeconds()) {
+            throw new IllegalArgumentException(spec.ref() + " runs on candles of " + spec.timeframe().toSeconds() + "s");
+        }
+        if (stock) {
+            throw new IllegalArgumentException(spec.ref() + " is registered for crypto only");
+        }
+        return spec.strategy();
+    }
+
+    private Mono<Run> crypto(Request request, BacktestStrategy strategy, StrategySpec spec, FeeModel fees, BigDecimal initialUsd) {
+        Duration granularity = spec != null ? spec.timeframe()
+                : Duration.ofSeconds(request.granularitySeconds() == null ? 3_600 : request.granularitySeconds());
+        Duration lookback = spec == null ? Duration.ZERO : granularity.multipliedBy(spec.historyBars());
         String product = properties.product();
-        return history.closes(product, granularity, request.from(), request.to())
-                .map(bars -> {
-                    BacktestReport report = BacktestReport.of(bars, strategy, initialUsd, fees);
+        return history.closes(product, granularity, request.from().minus(lookback), request.to())
+                .map(all -> {
+                    int start = (int) all.stream().filter(b -> b.time().isBefore(request.from())).count();
+                    if (spec != null && start < spec.historyBars()) {
+                        throw new IllegalArgumentException(spec.ref() + " needs " + spec.historyBars() + " candles before from; the source has " + start);
+                    }
+                    List<PriceBar> bars = all.subList(start, all.size());
+                    BacktestReport report = BacktestReport.of(all, start, strategy, initialUsd, fees);
                     logRun("crypto", product, strategy, bars.size(), request, report);
                     long expected = Duration.between(request.from(), request.to()).toSeconds() / granularity.toSeconds();
                     return new Run("crypto", SOURCE, product, granularity.toSeconds(), Math.max(0, expected - bars.size()), report,
@@ -131,6 +156,9 @@ public class BacktestService {
      * Optional fields default to: crypto, 1000 USD, band 50 % ± 5 %. Crypto: SOL-USD, 1 h bars, Jupiter-like costs
      * (30 + 20 bps). Stock ({@code market=stock}, {@code symbol} required): 1 d bars, broker-like costs (5 + 5 bps),
      * compared with {@code benchmarkSymbol} (default QQQ).
+     *
+     * <p>{@code strategy} is a name with its knobs ({@code band-rebalance}) or a registered version ({@code donchian@1}),
+     * which brings its own parameters and candle size (CRYPTO-23).
      */
     public record Request(
             String strategy,
