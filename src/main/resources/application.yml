@@ -150,6 +150,10 @@ cryptobot:
     slippage-bps: ${CRYPTOBOT_PAPER_SLIPPAGE_BPS:20}
     # KAN-1276: the job fires at every multiple of interval on the wall clock, plus this settle.
     settle: ${CRYPTOBOT_PAPER_SETTLE:30s}
+  # CRYPTO-25: one virtual portfolio per strategy and market. Strategies, capital and criteria live in code.
+  arena:
+    enabled: ${CRYPTOBOT_ARENA_ENABLED:false}
+    fx-base-url: ${CRYPTOBOT_ARENA_FX_BASE_URL:https://dolarapi.com}
   # ---- Price oracle (paper §22): ≥2 independent keyless sources, median, freshness, deviation
   # bound, circuit breaker. No consensus ⇒ the portfolio view falls back to the static prices below
   # (labelled "fallback-static") and the policy DENIES every proposal: CorrectRules + CorruptState ⇏ SafeExecution.

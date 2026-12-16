@@ -60,6 +60,9 @@ class RouteContractTest {
             "GET /api/cryptobot/indicators",
             "POST /api/cryptobot/backtests",
             "GET /api/cryptobot/paper",
+            // CRYPTO-25: the arena (virtual portfolios, read-only)
+            "GET /api/cryptobot/arena",
+            "GET /api/cryptobot/arena/decisions",
             // CRYPTO-24: research laboratory (simulation only)
             "POST /api/cryptobot/research/studies",
             "GET /api/cryptobot/research/studies",
