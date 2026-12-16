@@ -16,7 +16,9 @@ public interface ResearchRepository {
     record ExperimentRow(String id, String datasetHash, String strategyRef, Instant tradedFrom, int feeBps, int slippageBps, String engine,
             long seed, String result, String resultHash) {}
 
-    record StudyRow(UUID id, List<String> experimentIds, String criteria, int trials, int hypotheses, String verdicts, Instant createdAt) {}
+    /** @param requestedBy user id from the verified token; null only in studies older than V20 */
+    record StudyRow(UUID id, List<String> experimentIds, String criteria, int trials, int hypotheses, String verdicts, Instant createdAt,
+            UUID requestedBy) {}
 
     /** Errors when the version exists with other parameters. */
     Mono<Void> saveStrategy(StrategyRow row);

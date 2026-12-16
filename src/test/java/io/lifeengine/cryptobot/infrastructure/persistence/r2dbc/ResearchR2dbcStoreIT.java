@@ -33,6 +33,7 @@ class ResearchR2dbcStoreIT {
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"))
             .withDatabaseName("cryptobot_it").withUsername("cryptobot").withPassword("cryptobot");
 
+    private static final UUID USER = UUID.fromString("00000000-0000-4000-8000-000000000030");
     private static final Instant T0 = Instant.parse("2026-12-01T00:00:00Z");
     private static final Dataset DATA = new Dataset("coinbase", "SOL-USD", Duration.ofDays(1),
             List.of(new PriceBar(T0, new BigDecimal("55.10")), new PriceBar(T0.plus(Duration.ofDays(1)), new BigDecimal("54.987"))));
@@ -62,7 +63,7 @@ class ResearchR2dbcStoreIT {
         store.saveDataset(DATA).block();
         store.saveStrategy(new StrategyRow("donchian@1", "entryBars=20", "h", 17)).block();
         store.saveExperiment(experiment("{\"a\":1}", "b".repeat(64))).block();
-        StudyRow study = new StudyRow(UUID.randomUUID(), List.of("a".repeat(64)), "criteria-1", 22, 6, "[]", T0);
+        StudyRow study = new StudyRow(UUID.randomUUID(), List.of("a".repeat(64)), "criteria-1", 22, 6, "[]", T0, USER);
         store.saveStudy(study).block();
 
         assertThat(store.dataset(DATA.hash()).block().hash()).isEqualTo(DATA.hash());
@@ -87,9 +88,25 @@ class ResearchR2dbcStoreIT {
         for (String sql : List.of("UPDATE research_experiment SET result = '{}'", "DELETE FROM research_experiment",
                 "UPDATE research_strategy SET params = 'x'", "DELETE FROM research_study WHERE true", "UPDATE research_dataset SET closes = ''")) {
             if (sql.contains("research_study")) {
-                store.saveStudy(new StudyRow(UUID.randomUUID(), List.of("a".repeat(64)), "criteria-1", 1, 1, "[]", T0)).block();
+                store.saveStudy(new StudyRow(UUID.randomUUID(), List.of("a".repeat(64)), "criteria-1", 1, 1, "[]", T0, USER)).block();
             }
             assertThatThrownBy(() -> db.sql(sql).fetch().rowsUpdated().block()).as(sql).hasMessageContaining("append-only");
         }
+    }
+
+    @Test
+    @DisplayName("V20: a study older than the column stays and reads without author; a new one without author is refused by the database")
+    void author() {
+        String old = "INSERT INTO research_study (id, experiment_ids, criteria, trials, hypotheses, verdicts, created_at)"
+                + " VALUES (gen_random_uuid(), 'x', 'criteria-1', 1, 1, '[]', now())";
+        assertThatThrownBy(() -> db.sql(old).fetch().rowsUpdated().block()).hasMessageContaining("requested_by_required");
+
+        Flyway.configure().dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()).schemas("before_v20")
+                .locations("classpath:db/migration").target("19").load().migrate();
+        db.sql(old.replace("research_study", "before_v20.research_study")).fetch().rowsUpdated().block();
+        Flyway.configure().dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()).schemas("before_v20")
+                .locations("classpath:db/migration").load().migrate();
+        assertThat(db.sql("SELECT count(*) FROM before_v20.research_study WHERE requested_by IS NULL").map(r -> r.get(0, Long.class)).one().block())
+                .isEqualTo(1);
     }
 }

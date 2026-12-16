@@ -78,15 +78,17 @@ public class ResearchService {
             long missingBars) {}
 
     /**
+     * @param requestedBy user id of whoever ran it, from the verified token; null in studies older than CRYPTO-30
      * @param trials variants tried on this market up to this study, the losing ones included
      * @param caveats what the numbers cannot say
      */
-    public record Study(UUID id, Instant createdAt, DatasetInfo dataset, Instant tradedFrom, FeeModel fees, String engine, String criteria,
+    public record Study(UUID id, Instant createdAt, UUID requestedBy, DatasetInfo dataset, Instant tradedFrom, FeeModel fees, String engine, String criteria,
             int trials, int hypotheses, List<Verdict> verdicts, List<Experiment> experiments, List<String> caveats) {}
 
     public record Replay(UUID studyId, boolean identical, List<String> differences) {}
 
-    public Mono<Study> run(Request r) {
+    /** @param requestedBy who runs it; a study without an author is not stored */
+    public Mono<Study> run(Request r, UUID requestedBy) {
         List<StrategySpec> specs;
         FeeModel fees;
         Duration candle;
@@ -95,6 +97,9 @@ public class ResearchService {
             candle = specs.get(0).timeframe();
             fees = new FeeModel(r.feeBps() == null ? FeeModel.DEFAULT.feeBps() : r.feeBps(),
                     r.slippageBps() == null ? FeeModel.DEFAULT.slippageBps() : r.slippageBps());
+            if (requestedBy == null) {
+                throw new IllegalArgumentException("requestedBy is required");
+            }
             if (r.from() == null || r.to() == null) {
                 throw new IllegalArgumentException("from and to are required");
             }
@@ -124,11 +129,11 @@ public class ResearchService {
                                 int hypotheses = UNREGISTERED_TRIALS + tried.size();
                                 List<Verdict> verdicts = Verdict.of(experiments, data.missingBars(), trials, hypotheses);
                                 StudyRow study = new StudyRow(UUID.randomUUID(), rows.stream().map(ExperimentRow::id).toList(), Verdict.CRITERIA,
-                                        trials, hypotheses, write(verdicts), clock.instant().truncatedTo(ChronoUnit.MICROS));
+                                        trials, hypotheses, write(verdicts), clock.instant().truncatedTo(ChronoUnit.MICROS), requestedBy);
                                 return repo.saveStudy(study).thenReturn(view(study, data, rows, experiments, verdicts));
                             });
                 })
-                .doOnNext(s -> log.info("research_study id={} dataset={} trials={} verdicts={}", s.id(), s.dataset().hash(), s.trials(),
+                .doOnNext(s -> log.info("research_study id={} requested_by={} dataset={} trials={} verdicts={}", s.id(), s.requestedBy(), s.dataset().hash(), s.trials(),
                         s.verdicts().stream().map(v -> v.strategyRef() + "=" + v.outcome()).toList()));
     }
 
@@ -203,7 +208,7 @@ public class ResearchService {
 
     private static Study view(StudyRow s, Dataset d, List<ExperimentRow> rows, List<Experiment> experiments, List<Verdict> verdicts) {
         ExperimentRow first = rows.get(0);
-        return new Study(s.id(), s.createdAt(),
+        return new Study(s.id(), s.createdAt(), s.requestedBy(),
                 new DatasetInfo(d.hash(), d.source(), d.product(), d.granularity().toSeconds(), d.from(), d.to(), d.bars().size(), d.missingBars()),
                 first.tradedFrom(), new FeeModel(first.feeBps(), first.slippageBps()), first.engine(), s.criteria(), s.trials(), s.hypotheses(),
                 verdicts, experiments, List.of(

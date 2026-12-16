@@ -18,7 +18,7 @@ import reactor.core.publisher.Mono;
 @Component
 public class ResearchR2dbcStore implements ResearchRepository {
 
-    private static final String STUDY = "SELECT id, experiment_ids, criteria, trials, hypotheses, verdicts, created_at FROM research_study";
+    private static final String STUDY = "SELECT id, experiment_ids, criteria, trials, hypotheses, verdicts, created_at, requested_by FROM research_study";
 
     private final DatabaseClient db;
 
@@ -91,10 +91,10 @@ public class ResearchR2dbcStore implements ResearchRepository {
 
     @Override
     public Mono<Void> saveStudy(StudyRow s) {
-        return db.sql("INSERT INTO research_study (id, experiment_ids, criteria, trials, hypotheses, verdicts, created_at)"
-                        + " VALUES (:id, :experiments, :criteria, :trials, :hypotheses, :verdicts, :at)")
+        return db.sql("INSERT INTO research_study (id, experiment_ids, criteria, trials, hypotheses, verdicts, created_at, requested_by)"
+                        + " VALUES (:id, :experiments, :criteria, :trials, :hypotheses, :verdicts, :at, :by)")
                 .bind("id", s.id()).bind("experiments", String.join(",", s.experimentIds())).bind("criteria", s.criteria())
-                .bind("trials", s.trials()).bind("hypotheses", s.hypotheses()).bind("verdicts", s.verdicts()).bind("at", s.createdAt())
+                .bind("trials", s.trials()).bind("hypotheses", s.hypotheses()).bind("verdicts", s.verdicts()).bind("at", s.createdAt()).bind("by", s.requestedBy())
                 .fetch().rowsUpdated().then();
     }
 
@@ -110,6 +110,7 @@ public class ResearchR2dbcStore implements ResearchRepository {
 
     private static StudyRow study(Readable r) {
         return new StudyRow(r.get("id", UUID.class), List.of(r.get("experiment_ids", String.class).split(",")), r.get("criteria", String.class),
-                r.get("trials", Integer.class), r.get("hypotheses", Integer.class), r.get("verdicts", String.class), r.get("created_at", Instant.class));
+                r.get("trials", Integer.class), r.get("hypotheses", Integer.class), r.get("verdicts", String.class), r.get("created_at", Instant.class),
+                r.get("requested_by", UUID.class));
     }
 }

@@ -3,6 +3,7 @@ package io.lifeengine.cryptobot.api.research;
 import io.lifeengine.cryptobot.api.controlplane.ControlPlaneDtos.ApiError;
 import io.lifeengine.cryptobot.application.research.ResearchRepository;
 import io.lifeengine.cryptobot.application.research.ResearchService;
+import io.lifeengine.cryptobot.security.CryptobotPrincipal;
 import java.time.Instant;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -11,6 +12,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -39,16 +42,19 @@ public class ResearchController {
         this.service = service;
     }
 
-    public record Summary(UUID id, Instant createdAt, String criteria, int trials, int hypotheses, List<String> experimentIds) {
+    public record Summary(UUID id, Instant createdAt, UUID requestedBy, String criteria, int trials, int hypotheses, List<String> experimentIds) {
 
         static Summary of(ResearchRepository.StudyRow s) {
-            return new Summary(s.id(), s.createdAt(), s.criteria(), s.trials(), s.hypotheses(), s.experimentIds());
+            return new Summary(s.id(), s.createdAt(), s.requestedBy(), s.criteria(), s.trials(), s.hypotheses(), s.experimentIds());
         }
     }
 
     @PostMapping(consumes = "application/json", produces = "application/json")
-    public Mono<ResearchService.Study> run(@RequestBody ResearchService.Request request) {
-        return service.run(request);
+    public Mono<ResearchService.Study> run(@RequestBody ResearchService.Request request, @AuthenticationPrincipal CryptobotPrincipal principal) {
+        if (principal == null || principal.userId() == null) {
+            return Mono.error(new AuthenticationCredentialsNotFoundException("a study needs an authenticated author"));
+        }
+        return service.run(request, principal.userId());
     }
 
     @GetMapping(produces = "application/json")
@@ -69,6 +75,11 @@ public class ResearchController {
     @ExceptionHandler({IllegalArgumentException.class, ServerWebInputException.class})
     ResponseEntity<ApiError> invalid(Exception ex) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(new ApiError("INVALID_STUDY", ex.getMessage()));
+    }
+
+    @ExceptionHandler(AuthenticationCredentialsNotFoundException.class)
+    ResponseEntity<ApiError> anonymous(AuthenticationCredentialsNotFoundException ex) {
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(new ApiError("UNAUTHENTICATED", ex.getMessage()));
     }
 
     @ExceptionHandler(NoSuchElementException.class)
