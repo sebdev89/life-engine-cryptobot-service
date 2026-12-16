@@ -179,4 +179,27 @@ class ModuleBoundariesTest {
                 .should().dependOnClassesThat().resideInAPackage("io.lifeengine.cryptobot.application.research..")
                 .because("CRYPTO-24: a study does not start a paper portfolio; a person configures it.").check(classes);
     }
+
+    /**
+     * CRYPTO-28: the laboratory, the backtester and paper trading read candles from the exchange client and from nothing
+     * else. The classes that can produce a demo price, or bend a real one, are out of their reach.
+     */
+    @Test
+    void theLaboratoryAndPaperTradingCannotReadADemoPrice() {
+        ArchRule rule = noClasses()
+                .that().resideInAnyPackage(
+                        "io.lifeengine.cryptobot.trading.research..",
+                        "io.lifeengine.cryptobot.trading.backtest..",
+                        "io.lifeengine.cryptobot.application.research..",
+                        "io.lifeengine.cryptobot.application.backtest..",
+                        "io.lifeengine.cryptobot.application.paper..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        "io.lifeengine.cryptobot.infrastructure.snapshot..",
+                        "io.lifeengine.cryptobot.application.chaos..",
+                        "io.lifeengine.cryptobot.application.oracle..")
+                .orShould().dependOnClassesThat().haveSimpleName("MarketSnapshotProvider")
+                .orShould().dependOnClassesThat().haveSimpleName("MarketPrices")
+                .because("a result measured on an invented price is worthless, and nothing in it would say so.");
+        rule.check(classes);
+    }
 }
