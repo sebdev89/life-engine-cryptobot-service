@@ -8,13 +8,15 @@ import java.util.Random;
 import java.util.Set;
 
 /**
- * A hypothesis an agent may propose: one of nine rules and its numbers, the vocabulary of
+ * A hypothesis an agent may propose: one of ten rules and its numbers, the vocabulary of
  * {@code scripts/research/hypothesis.schema.json}. Long or cash. {@link #target} reads closes up to the day it decides on.
  */
-public record Rule(Kind kind, int lookback, int second, double enter, double exit, int hold, int top, boolean inverseVolatility, int rebalance) {
+public record Rule(Kind kind, int lookback, int second, double enter, double exit, int hold, int top, boolean inverseVolatility, int rebalance)
+        implements Strategy {
 
     public enum Kind {
-        RETURN_SIGN, ABOVE_AVERAGE, AVERAGE_CROSS, CHANNEL_BREAKOUT, RELATIVE_STRENGTH, RSI, PULLBACK_IN_TREND, RATIO_ZSCORE, VOLATILITY_SQUEEZE
+        RETURN_SIGN, ABOVE_AVERAGE, AVERAGE_CROSS, CHANNEL_BREAKOUT, RELATIVE_STRENGTH, RSI, PULLBACK_IN_TREND, RATIO_ZSCORE, VOLATILITY_SQUEEZE,
+        RISK_ADJUSTED_STRENGTH
     }
 
     static final int VOLATILITY_DAYS = 30;
@@ -26,7 +28,7 @@ public record Rule(Kind kind, int lookback, int second, double enter, double exi
                     case RETURN_SIGN, ABOVE_AVERAGE -> true;
                     case AVERAGE_CROSS -> lookback < second;
                     case CHANNEL_BREAKOUT -> second >= 2 && second <= lookback;
-                    case RELATIVE_STRENGTH -> hold >= 1 && hold < top;
+                    case RELATIVE_STRENGTH, RISK_ADJUSTED_STRENGTH -> hold >= 1 && hold < top;
                     case RSI -> enter > 0 && enter < exit && exit < 100;
                     case PULLBACK_IN_TREND -> second >= 20 && enter > 0 && enter < exit && exit < 100;
                     case RATIO_ZSCORE -> enter > 0 && Math.abs(exit) < enter && top >= 2;
@@ -37,13 +39,27 @@ public record Rule(Kind kind, int lookback, int second, double enter, double exi
         }
     }
 
+    private boolean ranks() {
+        return kind == Kind.RELATIVE_STRENGTH || kind == Kind.RISK_ADJUSTED_STRENGTH;
+    }
+
+    @Override
+    public int parts() {
+        return 1;
+    }
+
+    @Override
+    public void target(Market m, int t, boolean[][] on, double[] weights) {
+        target(m, t, on[0], weights);
+    }
+
     /** The assets to hold from the next open, with their weights; the rest is cash. {@code on} is what the rule was already in. */
     void target(Market m, int t, boolean[] on, double[] weights) {
         Arrays.fill(weights, 0);
         int[] all = m.members[t];
         int n = Math.min(top, all.length);
         boolean[] next = new boolean[on.length];
-        if (kind == Kind.RELATIVE_STRENGTH) {
+        if (ranks()) {
             strongest(m, t, all, n, next);
         } else if (kind == Kind.RATIO_ZSCORE) {
             ratio(m, t, all, on, next);
@@ -53,7 +69,7 @@ public record Rule(Kind kind, int lookback, int second, double enter, double exi
             }
         }
         System.arraycopy(next, 0, on, 0, on.length);
-        double slots = kind == Kind.RELATIVE_STRENGTH ? hold : kind == Kind.RATIO_ZSCORE ? 1 : n;
+        double slots = ranks() ? hold : kind == Kind.RATIO_ZSCORE ? 1 : n;
         double total = 0;
         if (inverseVolatility) {
             for (int i = 0; i < n; i++) {
@@ -86,7 +102,7 @@ public record Rule(Kind kind, int lookback, int second, double enter, double exi
             case RSI -> on ? rsi(m, a, t) <= exit : rsi(m, a, t) < enter;
             case PULLBACK_IN_TREND -> t - second >= m.first[a] && (on ? rsi(m, a, t) <= exit : c[t] > average(m, a, t, second) && rsi(m, a, t) < enter);
             case VOLATILITY_SQUEEZE -> on ? c[t] >= lowest(c, t, second) : t - second >= m.first[a] && c[t] > highest(c, t, second) && calm(m, a, t);
-            case RELATIVE_STRENGTH, RATIO_ZSCORE -> throw new IllegalStateException();
+            case RELATIVE_STRENGTH, RISK_ADJUSTED_STRENGTH, RATIO_ZSCORE -> throw new IllegalStateException();
         };
     }
 
@@ -95,6 +111,9 @@ public record Rule(Kind kind, int lookback, int second, double enter, double exi
         for (int i = 0; i < n; i++) {
             int a = all[i];
             past[i] = m.last[a] >= t && m.first[a] <= t - lookback ? m.close[a][t] / m.close[a][t - lookback] - 1 : -1;
+            if (kind == Kind.RISK_ADJUSTED_STRENGTH && past[i] > 0) {
+                past[i] /= Math.max(1e-4, m.deviation(a, t, lookback));
+            }
         }
         for (int k = 0; k < hold; k++) {
             int best = -1;
@@ -172,15 +191,16 @@ public record Rule(Kind kind, int lookback, int second, double enter, double exi
     }
 
     /** The rule itself first, then the ones with numbers a fifth away. An edge that only exists at one number is not one. */
-    List<Rule> family() {
-        Set<Rule> out = new LinkedHashSet<>();
+    @Override
+    public List<Strategy> family() {
+        Set<Strategy> out = new LinkedHashSet<>();
         out.add(this);
         for (double x : SCALES) {
             for (double y : SCALES) {
                 int look = Math.clamp(Math.round(lookback * x), 2, 200);
                 int other = second == 0 ? 0 : Math.clamp(Math.round(second * y), 2, 200);
                 double in = second == 0 || kind == Kind.PULLBACK_IN_TREND ? enter * (kind == Kind.PULLBACK_IN_TREND ? x : y) : enter;
-                int kept = kind == Kind.RELATIVE_STRENGTH ? Math.clamp(Math.round(hold * y), 1, top - 1) : hold;
+                int kept = ranks() ? Math.clamp(Math.round(hold * y), 1, top - 1) : hold;
                 try {
                     out.add(new Rule(kind, kind == Kind.PULLBACK_IN_TREND ? lookback : look, other, in, exit, kept, top, inverseVolatility, rebalance));
                 } catch (IllegalArgumentException e) {
@@ -205,11 +225,11 @@ public record Rule(Kind kind, int lookback, int second, double enter, double exi
                 case VOLATILITY_SQUEEZE -> 10 + r.nextInt(30);
                 default -> 0;
             };
-            boolean usesSecond = kind != Kind.ABOVE_AVERAGE && kind != Kind.RELATIVE_STRENGTH && kind != Kind.RSI && kind != Kind.RATIO_ZSCORE
+            boolean usesSecond = kind != Kind.ABOVE_AVERAGE && kind != Kind.RELATIVE_STRENGTH && kind != Kind.RISK_ADJUSTED_STRENGTH && kind != Kind.RSI && kind != Kind.RATIO_ZSCORE
                     && (kind != Kind.RETURN_SIGN || r.nextBoolean());
             try {
                 return new Rule(kind, oscillator ? 2 + r.nextInt(20) : look, usesSecond ? second : 0, enter, oscillator ? 50 + r.nextInt(30) : 0,
-                        kind == Kind.RELATIVE_STRENGTH ? 1 + r.nextInt(5) : 0, 2 + r.nextInt(19), r.nextBoolean(), new int[] {1, 1, 5, 7, 14, 30}[r.nextInt(6)]);
+                        kind == Kind.RELATIVE_STRENGTH || kind == Kind.RISK_ADJUSTED_STRENGTH ? 1 + r.nextInt(5) : 0, 2 + r.nextInt(19), r.nextBoolean(), new int[] {1, 1, 5, 7, 14, 30}[r.nextInt(6)]);
             } catch (IllegalArgumentException e) {
                 // draw again
             }

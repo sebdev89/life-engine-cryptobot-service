@@ -41,8 +41,15 @@ class CampaignTest(unittest.TestCase):
         self.run_campaign(5)
         self.assertEqual([s[2] for s in self.sent], ["PLAN", "PLAN"])
         self.assertEqual([(s[1]["campaign"], len(s[1]["before"]), len(s[1]["hypotheses"])) for s in self.sent], [(1, 0, 4), (2, 4, 5)])
+        self.run_campaign()
         with self.assertRaises(c.agents.Refused):
             self.run_campaign()
+
+    def test_a_portfolio_of_rules_reaches_the_laboratory_whole(self):
+        self.run_campaign()
+        blends = [h for h in self.sent[0][1]["hypotheses"].values() if "parts" in h]
+        self.assertEqual([[p["signal"]["kind"] for p in b["parts"]] for b in blends], [["average_cross", "channel_breakout", "volatility_squeeze"]])
+        self.assertEqual(len(self.sent[0][1]["hypotheses"]), len(json.loads((c.HERE / "strategies.json").read_text())))
 
     def test_a_campaign_that_died_runs_again_as_planned_and_costs_nothing_new(self):
         with mock.patch.object(c, "laboratory", side_effect=RuntimeError), self.assertRaises(RuntimeError):

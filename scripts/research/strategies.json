@@ -177,5 +177,149 @@
   },
   "sizing": "equal",
   "rebalanceDays": 1
+ },
+ {
+  "title": "Trend and breakout in one portfolio",
+  "family": "trend",
+  "why": "Average cross, channel breakout and breakout out of calm enter at different moments of the same move, so together they should keep most of the return with fewer bad stretches.",
+  "counterparty": "Sellers who anchor on the old range.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [],
+  "parts": [
+   {
+    "signal": {
+     "kind": "average_cross",
+     "lookbackDays": 20,
+     "secondDays": 50,
+     "enter": 0,
+     "exit": 0,
+     "hold": 0
+    },
+    "universeTop": 10,
+    "sizing": "equal",
+    "rebalanceDays": 1
+   },
+   {
+    "signal": {
+     "kind": "channel_breakout",
+     "lookbackDays": 55,
+     "secondDays": 20,
+     "enter": 0,
+     "exit": 0,
+     "hold": 0
+    },
+    "universeTop": 20,
+    "sizing": "inverse_volatility",
+    "rebalanceDays": 1
+   },
+   {
+    "signal": {
+     "kind": "volatility_squeeze",
+     "lookbackDays": 20,
+     "secondDays": 20,
+     "enter": 20,
+     "exit": 0,
+     "hold": 0
+    },
+    "universeTop": 20,
+    "sizing": "equal",
+    "rebalanceDays": 1
+   }
+  ]
+ },
+ {
+  "title": "Own momentum with equal risk per coin",
+  "family": "momentum",
+  "why": "Volatility is easier to predict than return, so giving every coin the same risk keeps one wild coin from deciding the result.",
+  "counterparty": "Holders who sell winners too early.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [],
+  "universeTop": 20,
+  "signal": {
+   "kind": "return_sign",
+   "lookbackDays": 90,
+   "secondDays": 30,
+   "enter": 0,
+   "exit": 0,
+   "hold": 0
+  },
+  "sizing": "inverse_volatility",
+  "rebalanceDays": 7
+ },
+ {
+  "title": "Strength per unit of risk, one quarter",
+  "family": "momentum",
+  "why": "A steady rise usually means many buyers over weeks, while a jump is often one event that is already in the price.",
+  "counterparty": "Buyers of the coin that jumped the most.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [],
+  "universeTop": 20,
+  "signal": {
+   "kind": "risk_adjusted_strength",
+   "lookbackDays": 90,
+   "secondDays": 0,
+   "enter": 0,
+   "exit": 0,
+   "hold": 5
+  },
+  "sizing": "inverse_volatility",
+  "rebalanceDays": 7
+ },
+ {
+  "title": "Strength per unit of risk, one month",
+  "family": "momentum",
+  "why": "The same reason over one month, where slow money may still be arriving and turnover is the risk.",
+  "counterparty": "Buyers of the coin that jumped the most.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [],
+  "universeTop": 20,
+  "signal": {
+   "kind": "risk_adjusted_strength",
+   "lookbackDays": 30,
+   "secondDays": 0,
+   "enter": 0,
+   "exit": 0,
+   "hold": 5
+  },
+  "sizing": "inverse_volatility",
+  "rebalanceDays": 7
+ },
+ {
+  "title": "Relative strength, one month, five coins",
+  "family": "momentum",
+  "why": "Attention moves from coin to coin over weeks; holding five instead of three dilutes the accidents of a single one.",
+  "counterparty": "Holders who rotate into laggards.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [],
+  "universeTop": 20,
+  "signal": {
+   "kind": "relative_strength",
+   "lookbackDays": 30,
+   "secondDays": 0,
+   "enter": 0,
+   "exit": 0,
+   "hold": 5
+  },
+  "sizing": "inverse_volatility",
+  "rebalanceDays": 7
+ },
+ {
+  "title": "Slow rotation between the two largest",
+  "family": "relative_value",
+  "why": "A very stretched ratio over four months is more likely a fashion than a lasting change between the two largest coins.",
+  "counterparty": "Late buyers of whichever just outperformed.",
+  "falsifier": "No edge over the basket and the leader after costs.",
+  "sources": [],
+  "universeTop": 2,
+  "signal": {
+   "kind": "ratio_zscore",
+   "lookbackDays": 120,
+   "secondDays": 0,
+   "enter": 2,
+   "exit": 0.5,
+   "hold": 0
+  },
+  "sizing": "equal",
+  "rebalanceDays": 1
  }
 ]

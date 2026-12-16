@@ -20,16 +20,18 @@ CRITERIA = "criteria-2"
 
 
 def core(idea):
-    return {k: idea[k] for k in ("signal", "universeTop", "sizing", "rebalanceDays")}
+    return {"parts": idea["parts"]} if "parts" in idea else {k: idea[k] for k in ("signal", "universeTop", "sizing", "rebalanceDays")}
 
 
 def register_base(registry):
-    """The nine rules Sebastián approved enter as any other idea, signed as `base`."""
+    """The rules Sebastián approved enter as any other idea, signed as `base`."""
     with registry.alone():
         known = {agents.rule_key(r["value"]) for r in agents.ideas(registry)}
         for idea in json.loads((HERE / "strategies.json").read_text()):
-            agents.validate(idea, agents.IDEA)
-            agents.coherent(idea)
+            for rule in [{**idea, **p} for p in idea["parts"]] if "parts" in idea else [idea]:
+                rule = {k: v for k, v in rule.items() if k != "parts"}
+                agents.validate(rule, agents.IDEA)
+                agents.coherent(rule)
             if agents.rule_key(idea) not in known:
                 registry.add(agent="base", kind="IDEA", status="OK", value=idea)
 

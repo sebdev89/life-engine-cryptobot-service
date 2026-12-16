@@ -1,0 +1,22 @@
+{
+ "note": "Entry-level public fees, in percent. Taken on 2026-12-16 from comparison pages, not from an account; where sources disagree, the highest.",
+ "everySeconds": 15,
+ "triangleEverySeconds": 30,
+ "fundingEverySeconds": 600,
+ "sizesUsd": [50, 500, 5000],
+ "maxSkewMs": 1500,
+ "coins": ["BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "LTC", "LINK"],
+ "spot": {
+  "binance": {"maker": 0.10, "taker": 0.10},
+  "okx": {"maker": 0.08, "taker": 0.10},
+  "bybit": {"maker": 0.10, "taker": 0.10},
+  "kraken": {"maker": 0.40, "taker": 0.80},
+  "bitstamp": {"maker": 0.30, "taker": 0.40},
+  "coinbase": {"maker": 0.60, "taker": 1.20}
+ },
+ "perpetual": {
+  "binance": {"maker": 0.02, "taker": 0.05},
+  "okx": {"maker": 0.02, "taker": 0.05},
+  "bybit": {"maker": 0.02, "taker": 0.055}
+ }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay Laboratory 2 panel rules using only the Python standard library."""
+"""Replay Laboratory 2 panel rules and blends using only the Python standard library."""
 
 import csv
 import gzip
@@ -14,6 +14,7 @@ from statistics import median
 EPOCH = date(1970, 1, 1)
 DAY_SECONDS = 86400
 GRACE_DAYS = 7
+STRENGTH_KINDS = ('relative_strength', 'risk_adjusted_strength')
 
 
 def deviation(values):
@@ -110,7 +111,7 @@ class Asset:
         return 100.0 * gains / total if total else 50.0
 
     def volatility(self, day, length):
-        # Overlapping squeeze windows repeatedly ask for the same deviations.
+        # Rules and overlapping squeeze windows can share cached deviations.
         cache = self.vol_cache.setdefault(length, {})
         if day not in cache:
             end = day - self.first + 1
@@ -263,13 +264,17 @@ def decide(assets, universe, day, rule, previous):
         candidates = universe[:rule['universeTop']]
         eligible = [name for name in candidates
                     if assets[name].alive(day) and assets[name].first <= day - length]
-        if kind == 'relative_strength':
+        if kind in STRENGTH_KINDS:
             slots = signal['hold']
             ranked = []
             for name in eligible:
-                change = assets[name].change(day, length)
+                asset = assets[name]
+                change = asset.change(day, length)
                 if change > 0.0:
-                    ranked.append((-change, name))
+                    score = change
+                    if kind == 'risk_adjusted_strength':
+                        score /= max(0.0001, asset.volatility(day, length))
+                    ranked.append((-score, name))
             ranked.sort()
             active = {name for _, name in ranked[:slots]}
         else:
@@ -307,6 +312,21 @@ def decide(assets, universe, day, rule, previous):
     total = sum(weights.values())
     if total > 1.0:
         weights = {name: weight / total for name, weight in weights.items()}
+    return active, weights
+
+
+def decide_blend(assets, universe, day, parts, previous):
+    """Decide each part independently and average its final target weights."""
+    active = []
+    totals = {}
+    for part, memory in zip(parts, previous):
+        current, weights = decide(assets, universe, day, part, memory)
+        active.append(current)
+        for name, weight in weights.items():
+            totals[name] = totals.get(name, 0.0) + weight
+
+    # A missing asset contributes zero, including when a part is entirely cash.
+    weights = {name: total / len(parts) for name, total in totals.items()}
     return active, weights
 
 
@@ -365,12 +385,22 @@ def execute(assets, universes, start, end, rule, output):
     cash = 1000.0
     previous_equity = 1000.0
     units = {}
-    active = set()
-    interval = rule['rebalanceDays']
+    parts = rule.get('parts')
+    if parts is not None:
+        # Blends decide daily, with separate signal memory for each part.
+        active = [set() for _ in parts]
+        interval = 1
+    else:
+        active = set()
+        interval = rule['rebalanceDays']
+
     for day in range(start, end):
         decision = (day - start) % interval == 0
         if decision:
-            active, weights = decide(assets, universes[day], day, rule, active)
+            if parts is not None:
+                active, weights = decide_blend(assets, universes[day], day, parts, active)
+            else:
+                active, weights = decide(assets, universes[day], day, rule, active)
 
         following = day + 1
         for name in sorted(units):
@@ -398,11 +428,23 @@ def execute(assets, universes, start, end, rule, output):
 
 
 def validate_rule(rule):
+    if not isinstance(rule, dict):
+        raise ValueError('A rule or blend must be a JSON object')
+    if 'parts' in rule:
+        parts = rule['parts']
+        if not isinstance(parts, list) or not parts:
+            raise ValueError('A blend requires a nonempty list of rules')
+        for part in parts:
+            if not isinstance(part, dict) or 'parts' in part:
+                raise ValueError('Each blend part must be an individual rule')
+            validate_rule(part)
+        return
+
     signal = rule['signal']
     kind = signal['kind']
     kinds = {'return_sign', 'above_average', 'average_cross', 'channel_breakout',
-             'relative_strength', 'rsi', 'pullback_in_trend', 'ratio_zscore',
-             'volatility_squeeze'}
+             'relative_strength', 'risk_adjusted_strength', 'rsi',
+             'pullback_in_trend', 'ratio_zscore', 'volatility_squeeze'}
     if kind not in kinds:
         raise ValueError('Unknown signal kind: ' + str(kind))
     if rule['sizing'] not in ('equal', 'inverse_volatility'):
@@ -411,8 +453,8 @@ def validate_rule(rule):
         raise ValueError('rebalanceDays and lookbackDays must be positive')
     if rule['universeTop'] < 0:
         raise ValueError('universeTop must be nonnegative')
-    if kind == 'relative_strength' and signal['hold'] <= 0:
-        raise ValueError('relative_strength requires a positive hold')
+    if kind in STRENGTH_KINDS and signal['hold'] <= 0:
+        raise ValueError(kind + ' requires a positive hold')
     if kind in ('average_cross', 'channel_breakout', 'pullback_in_trend',
                 'volatility_squeeze') and signal['secondDays'] <= 0:
         raise ValueError(kind + ' requires a positive secondDays')

@@ -23,7 +23,7 @@ LOCAL_URL = os.environ.get("CRYPTOBOT_LOCAL_LLM", "http://127.0.0.1:11435")
 LOCAL_MODEL = os.environ.get("CRYPTOBOT_LOCAL_MODEL", "qwen3.5:4b")
 CLAUDE_MODEL = os.environ.get("CRYPTOBOT_CLAUDE_MODEL", "sonnet")
 PAID_KEYS = ("OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
-DAILY_CALLS = {"claude": 20, "codex": 20, "local": 500}
+DAILY_CALLS = {"claude": 20, "codex": 20, "local": 500, **json.loads(os.environ.get("CRYPTOBOT_DAILY_CALLS", "{}"))}
 TIMEOUT = 420
 
 RULES = """Markets: spot crypto against USDT, daily candles, the N most traded at that date. Long or cash only: no shorts, no leverage.
@@ -34,13 +34,14 @@ signal.kind, and what its numbers mean (an unused number is 0):
 - average_cross: hold while the lookbackDays average (fast) is above the secondDays average (slow).
 - channel_breakout: enter at a close above the highest of lookbackDays, leave below the lowest of secondDays.
 - relative_strength: hold the `hold` strongest by return over lookbackDays, only those that rose.
+- risk_adjusted_strength: the same, ranked by that return divided by the volatility of the same days.
 - rsi: enter when the lookbackDays RSI is below `enter`, leave above `exit`.
 - pullback_in_trend: above the secondDays average, enter when the lookbackDays RSI is below `enter`, leave above `exit`.
 - ratio_zscore: of the two most traded, hold the cheap one when the z-score of their ratio over lookbackDays passes `enter`, until `exit`.
 - volatility_squeeze: enter at a close above the highest of secondDays when lookbackDays volatility is in its lowest `enter` percent, leave below
   the lowest of secondDays."""
 USES = {"return_sign": {"secondDays", "enter"}, "above_average": set(), "average_cross": {"secondDays"}, "channel_breakout": {"secondDays"},
-        "relative_strength": {"hold"}, "rsi": {"enter", "exit"}, "pullback_in_trend": {"secondDays", "enter", "exit"},
+        "relative_strength": {"hold"}, "risk_adjusted_strength": {"hold"}, "rsi": {"enter", "exit"}, "pullback_in_trend": {"secondDays", "enter", "exit"},
         "ratio_zscore": {"enter", "exit"}, "volatility_squeeze": {"secondDays", "enter"}}  # besides lookbackDays
 
 
@@ -91,7 +92,7 @@ def coherent(idea):
         problem = "needs 0 < enter < exit < 100"
     elif k == "pullback_in_trend" and second < 20:
         problem = "needs a trend average of 20 days or more"
-    elif k == "relative_strength" and not 1 <= s["hold"] < idea["universeTop"]:
+    elif k in ("relative_strength", "risk_adjusted_strength") and not 1 <= s["hold"] < idea["universeTop"]:
         problem = "must hold fewer markets than the universe has"
     elif k == "ratio_zscore" and not (enter > 0 and abs(leave) < enter and idea["universeTop"] >= 2):
         problem = "needs enter above exit, and two markets"
@@ -103,6 +104,8 @@ def coherent(idea):
 
 def rule_key(idea):
     """Two ideas with nearly the same numbers are the same idea, whatever the words around them."""
+    if "parts" in idea:
+        return json.dumps([rule_key(p) for p in idea["parts"]])
     s = idea["signal"]
     near = lambda n: 0 if not n else round(math.log(abs(n), 1.5)) * (1 if n > 0 else -1)
     return json.dumps([s["kind"], near(s["lookbackDays"]), near(s["secondDays"]), near(s["enter"]), near(s["exit"]), s["hold"],
@@ -284,7 +287,7 @@ def memory(registry, kind):
     reviews = {r["idea"] for r in registry.rows() if r["kind"] == "REVIEW" and r["status"] == "OK" and r["value"]["verdict"] == "DISCARD"}
     out = []
     for r in ideas(registry):
-        if r["value"]["signal"]["kind"] == kind:
+        if r["value"].get("signal", {}).get("kind") == kind:
             failed = results.get(r["hash"])
             state = "approved" if failed == [] else "rejected by the laboratory: " + "; ".join(failed) if failed else \
                     "discarded by a reviewer" if r["hash"] in reviews else "waiting"

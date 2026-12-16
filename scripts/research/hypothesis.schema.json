@@ -15,7 +15,7 @@
       "additionalProperties": false,
       "required": ["kind", "lookbackDays", "secondDays", "enter", "exit", "hold"],
       "properties": {
-        "kind": {"type": "string", "enum": ["return_sign", "above_average", "average_cross", "channel_breakout", "relative_strength", "rsi", "pullback_in_trend", "ratio_zscore", "volatility_squeeze"]},
+        "kind": {"type": "string", "enum": ["return_sign", "above_average", "average_cross", "channel_breakout", "relative_strength", "risk_adjusted_strength", "rsi", "pullback_in_trend", "ratio_zscore", "volatility_squeeze"]},
         "lookbackDays": {"type": "integer", "minimum": 2, "maximum": 200},
         "secondDays": {"type": "integer", "minimum": 0, "maximum": 200},
         "enter": {"type": "number", "minimum": -100, "maximum": 100},

@@ -40,11 +40,15 @@ to `end - 1`, in this order:
 | average_cross | mean of `L` closes above mean of `S` closes (`first <= t - S`) |
 | channel_breakout | off → on: close above the highest of the `L` closes before `t`. On → stays while close >= the lowest of the `S` closes before `t` |
 | relative_strength | the `hold` highest returns over `L`, only positive ones |
+| risk_adjusted_strength | the same, ranked by that return divided by the population deviation (at least 0.0001) of the last `L` daily returns |
 | rsi | `100 * gains / (gains + losses)` over the last `L` daily returns (plain sums; 50 when nothing moved). Off → on below `enter`; on → stays while <= `exit` |
 | pullback_in_trend | off → on: close above the mean of `S` closes and RSI(`L`) < `enter` (`first <= t - S`); on → stays while RSI <= `exit` |
 | ratio_zscore | `z` of `ln(close A / close B)` against its last `L` values (population deviation, `t` included); A and B are the first two of the universe, whatever `universeTop`. A on when `z < -enter`, or already on and `z < -exit`; B the same with `z > enter`, `z > exit`. If either asset is not alive or lacks history, both off |
 | volatility_squeeze | off → on: close above the highest of the `S` closes before `t`, and at most `enter` % of the volatilities of the previous 200 days (each the population deviation of `L` daily returns ending that day, only days `i` with `i - L >= first`, 60 at least) are strictly below today's; needs `first <= t - S`. On → stays while close >= the lowest of the `S` closes before `t` |
 
-**Weights.** `slots` = `n`; `hold` for relative_strength; 1 for ratio_zscore. `equal`: `1 / slots` each. `inverse_volatility`:
+**Weights.** `slots` = `n`; `hold` for relative_strength and risk_adjusted_strength; 1 for ratio_zscore. `equal`: `1 / slots` each. `inverse_volatility`:
 `min(1, (n / slots) * (1/v) / sum over the n candidates of 1/v)`, with `v` the population deviation of the last 30 daily returns, at
 least 0.0001. If the weights add more than 1 they are divided by their sum. The rest is cash and earns nothing.
+
+**Blend.** `{"parts": [rule, rule, ...]}`: every rule decides every day with its own memory, and the target weight of an asset is the
+plain mean of the weights the rules give it. Orders, costs and fills are those of one portfolio.

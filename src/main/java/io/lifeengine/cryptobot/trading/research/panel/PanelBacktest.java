@@ -1,7 +1,7 @@
 package io.lifeengine.cryptobot.trading.research.panel;
 
 /**
- * Trades a {@link Rule} over a {@link Market}: decided at a close, filled at the next open, never more than a hundredth of
+ * Trades a {@link Strategy} over a {@link Market}: decided at a close, filled at the next open, never more than a hundredth of
  * what the asset trades in a day. Returns are per day and net.
  */
 final class PanelBacktest {
@@ -21,16 +21,17 @@ final class PanelBacktest {
      * @param returns one per day after {@code start}
      * @param exposure share of the equity in assets at each close
      * @param exits positions closed completely
+     * @param weights what it wants to hold after the last decision
      */
-    record Result(double[] returns, double[] exposure, int exits, double turnover, double costs, int limited) {}
+    record Result(double[] returns, double[] exposure, int exits, double turnover, double costs, int limited, double[] weights) {}
 
     private PanelBacktest() {}
 
-    static Result run(Market m, Rule rule, int start, int end, double capital, double costFactor) {
+    static Result run(Market m, Strategy rule, int start, int end, double capital, double costFactor) {
         int assets = m.assets.length;
         double[] units = new double[assets];
         double[] weights = new double[assets];
-        boolean[] on = new boolean[assets];
+        boolean[][] on = new boolean[rule.parts()][assets];
         double[] returns = new double[end - start];
         double[] exposure = new double[end - start];
         double cash = capital;
@@ -109,7 +110,7 @@ final class PanelBacktest {
             equity = cash + held;
             exposure[t - start] = held / equity;
         }
-        return new Result(returns, exposure, exits, turnover / capital, costs, limited);
+        return new Result(returns, exposure, exits, turnover / capital, costs, limited, weights);
     }
 
     private static double price(Market m, int a, int t) {

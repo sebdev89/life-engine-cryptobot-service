@@ -35,7 +35,7 @@ final class Selection {
     record Check(String name, boolean passed, String measured) {}
 
     /** @param edge yearly return not explained by the market, percent */
-    record Finding(String id, Rule rule, String outcome, double edge, double t, double adjustedP, double nominalP, double deflatedSharpe,
+    record Finding(String id, Strategy rule, String outcome, double edge, double t, double adjustedP, double nominalP, double deflatedSharpe,
             double yearly, double sharpe, double drawdown, double basketYearly, double basketSharpe, double basketDrawdown, double exposure,
             double turnoverPerYear, double edgeAt100k, Map<String, Double> edgeByRegime, List<Check> checks) {}
 
@@ -100,7 +100,7 @@ final class Selection {
         return PROCESS_ERROR / (campaign * (campaign + 1.0));
     }
 
-    static Trial trial(Market m, Rule rule, int start, int end, double capital, double costFactor) {
+    static Trial trial(Market m, Strategy rule, int start, int end, double capital, double costFactor) {
         return explain(PanelBacktest.run(m, rule, start, end, capital, costFactor), PanelBacktest.basket(m, rule.top(), start, end),
                 PanelBacktest.basket(m, 1, start, end));
     }
@@ -183,13 +183,13 @@ final class Selection {
     }
 
     /** @param before every trial of the earlier campaigns, so this one pays for them */
-    static List<Finding> campaign(Market m, Map<String, Rule> hypotheses, List<Trial> before, int campaign, int start, int end, long seed) {
+    static List<Finding> campaign(Market m, Map<String, Strategy> hypotheses, List<Trial> before, int campaign, int start, int end, long seed) {
         Map<String, List<Trial>> families = new LinkedHashMap<>();
         hypotheses.forEach((id, rule) -> families.put(id, rule.family().stream().map(r -> trial(m, r, start, end, CAPITAL, 1)).toList()));
         return campaign(m, hypotheses, families, before, campaign, start, end, 1, resamples(campaign), seed);
     }
 
-    static List<Finding> campaign(Market m, Map<String, Rule> hypotheses, Map<String, List<Trial>> families, List<Trial> before, int campaign,
+    static List<Finding> campaign(Market m, Map<String, Strategy> hypotheses, Map<String, List<Trial>> families, List<Trial> before, int campaign,
             int start, int end, double costFactor, int resamples, long seed) {
         List<Trial> all = new ArrayList<>(before);
         families.values().forEach(all::addAll);
@@ -200,7 +200,7 @@ final class Selection {
         return out;
     }
 
-    private static Finding judge(Market m, String id, Rule rule, List<Trial> family, double[] luck, int trials, double variance, double allowance,
+    private static Finding judge(Market m, String id, Strategy rule, List<Trial> family, double[] luck, int trials, double variance, double allowance,
             int start, int end, double costFactor) {
         Trial x = family.get(0);
         double[] basket = PanelBacktest.basket(m, rule.top(), start, end);
@@ -237,7 +237,7 @@ final class Selection {
      * The reserved days. They are too few to prove an edge alone, so they only confirm one that the research days already showed:
      * same direction, after costs, also at double cost, and falling less than the basket.
      */
-    static Confirmation confirm(Market m, Rule rule, int start, int end) {
+    static Confirmation confirm(Market m, Strategy rule, int start, int end) {
         Trial x = trial(m, rule, start, end, CAPITAL, 1);
         double[] basket = PanelBacktest.basket(m, rule.top(), start, end);
         double dear = trial(m, rule, start, end, CAPITAL, 2).mean();
@@ -253,7 +253,7 @@ final class Selection {
     }
 
     /** Decisions before a day must not change when everything from that day on does. */
-    static boolean lookAheadFree(Market m, Rule rule, int start, int end, double costFactor, PanelBacktest.Result original) {
+    static boolean lookAheadFree(Market m, Strategy rule, int start, int end, double costFactor, PanelBacktest.Result original) {
         for (int quarter = 1; quarter < 4; quarter++) {
             int cut = start + (end - start) * quarter / 4;
             double[] other = PanelBacktest.run(m.altered(cut), rule, start, cut - 1, CAPITAL, costFactor).returns();

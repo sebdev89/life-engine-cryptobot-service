@@ -130,7 +130,7 @@ class PanelLabTest {
             leader[i] = 0.05 * r.nextGaussian();
             y[i] = 0.5 * basket[i] + 0.01 * r.nextGaussian();
         }
-        Selection.Trial x = Selection.explain(new PanelBacktest.Result(y, y, 0, 0, 0, 0), basket, leader);
+        Selection.Trial x = Selection.explain(new PanelBacktest.Result(y, y, 0, 0, 0, 0, null), basket, leader);
         assertThat(x.error()).isCloseTo(0.01 * Math.sqrt(2.0 / n), within(0.15 * 0.01 * Math.sqrt(2.0 / n)));
         assertThat(Math.abs(Arrays.stream(x.noise()).sum())).isLessThan(1e-9);
     }
@@ -150,7 +150,7 @@ class PanelLabTest {
             bad[i] = -good[i];
         }
         List<Selection.Trial> family = java.util.stream.Stream.of(good, bad)
-                .map(y -> Selection.explain(new PanelBacktest.Result(y, y, 0, 0, 0, 0), basket, flat)).toList();
+                .map(y -> Selection.explain(new PanelBacktest.Result(y, y, 0, 0, 0, 0, null), basket, flat)).toList();
         assertThat(Selection.walkForward(family, basket, flat)).isNegative(); // it followed the one that had been good
     }
 
@@ -182,7 +182,7 @@ class PanelLabTest {
         int start = m.firstDayWith(10);
         double[] basket = PanelBacktest.basket(m, 20, start, m.days - 1);
         double[] half = Arrays.stream(basket).map(x -> x / 2).toArray();
-        Selection.Trial x = Selection.explain(new PanelBacktest.Result(half, half, 0, 0, 0, 0), basket, PanelBacktest.basket(m, 1, start, m.days - 1));
+        Selection.Trial x = Selection.explain(new PanelBacktest.Result(half, half, 0, 0, 0, 0, null), basket, PanelBacktest.basket(m, 1, start, m.days - 1));
         assertThat(x.mean()).isCloseTo(0, within(1e-12));
     }
 
@@ -243,6 +243,41 @@ class PanelLabTest {
     }
 
     @Test
+    void aBlendOfARuleWithItselfIsThatRuleAndOneOfTwoHoldsHalfOfEach() {
+        Market m = Synthetic.market(8, 900, 0, 0);
+        int start = m.firstDayWith(10);
+        Rule a = new Rule(Rule.Kind.CHANNEL_BREAKOUT, 55, 20, 0, 0, 0, 20, true, 1);
+        assertThat(PanelBacktest.run(m, new Blend(List.of(a, a)), start, m.days - 1, 1_000, 1).returns())
+                .containsExactly(PanelBacktest.run(m, a, start, m.days - 1, 1_000, 1).returns(), within(1e-12));
+        double[] blend = new double[m.assets.length];
+        double[] one = new double[m.assets.length];
+        double[] two = new double[m.assets.length];
+        new Blend(List.of(a, MOMENTUM)).target(m, start, new boolean[2][m.assets.length], blend);
+        a.target(m, start, new boolean[1][m.assets.length], one);
+        MOMENTUM.target(m, start, new boolean[1][m.assets.length], two);
+        for (int i = 0; i < blend.length; i++) {
+            assertThat(blend[i]).isCloseTo((one[i] + two[i]) / 2, within(1e-12));
+        }
+        assertThat(new Blend(List.of(a, MOMENTUM)).family()).hasSizeGreaterThan(5).doesNotHaveDuplicates();
+        assertThatThrownBy(() -> new Blend(List.of(a))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void theSameRiseWithLessNoiseRanksHigher() {
+        double[] calm = rising(300, 0.004);
+        double[] wild = new double[300];
+        for (int t = 0; t < 300; t++) {
+            wild[t] = 100 * Math.pow(1.005, t) * (t % 2 == 0 ? 1 : 1.08);
+        }
+        Market m = market(new double[][] {wild, calm}, 1e12);
+        double[] w = new double[2];
+        new Rule(Rule.Kind.RELATIVE_STRENGTH, 30, 0, 0, 0, 1, 2, false, 1).target(m, 250, new boolean[1][2], w);
+        assertThat(w).containsExactly(1, 0);
+        new Rule(Rule.Kind.RISK_ADJUSTED_STRENGTH, 30, 0, 0, 0, 1, 2, false, 1).target(m, 250, new boolean[1][2], w);
+        assertThat(w).containsExactly(0, 1);
+    }
+
+    @Test
     void aRuleOutsideTheVocabularyDoesNotExist() {
         assertThatThrownBy(() -> new Rule(Rule.Kind.AVERAGE_CROSS, 50, 20, 0, 0, 0, 10, false, 1)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Rule(Rule.Kind.RELATIVE_STRENGTH, 50, 0, 0, 0, 10, 10, false, 1)).isInstanceOf(IllegalArgumentException.class);
@@ -256,19 +291,21 @@ class PanelLabTest {
         write(m, panel);
         List<String> command = new java.util.ArrayList<>(List.of("python3", "-I", "scripts/research/reference/engine.py", panel.toString()));
         Random r = new Random(9);
-        List<Rule> rules = new java.util.ArrayList<>();
-        while (rules.size() < 40) {
-            Rule rule = Rule.random(r);
-            if (rule.kind() == Rule.Kind.RATIO_ZSCORE && rule.inverseVolatility()) {
-                continue; // of one asset there is nothing to weigh
+        List<Strategy> rules = new java.util.ArrayList<>();
+        while (rules.size() < 60) {
+            List<Rule> parts = new java.util.ArrayList<>();
+            for (int wanted = rules.size() < 45 ? 1 : 2 + r.nextInt(2); parts.size() < wanted; ) {
+                Rule rule = Rule.random(r);
+                boolean weighsOne = rule.kind() == Rule.Kind.RATIO_ZSCORE && rule.inverseVolatility(); // of one asset there is nothing to weigh
+                if (!weighsOne && (wanted == 1 || rule.rebalance() == 1)) {
+                    parts.add(rule);
+                }
             }
             Path file = dir.resolve(rules.size() + ".json");
-            new ObjectMapper().writeValue(file.toFile(), Map.of("signal", Map.of("kind", rule.kind().name().toLowerCase(), "lookbackDays", rule.lookback(),
-                    "secondDays", rule.second(), "enter", rule.enter(), "exit", rule.exit(), "hold", rule.hold()), "universeTop", rule.top(),
-                    "sizing", rule.inverseVolatility() ? "inverse_volatility" : "equal", "rebalanceDays", rule.rebalance()));
+            new ObjectMapper().writeValue(file.toFile(), parts.size() == 1 ? json(parts.get(0)) : Map.of("parts", parts.stream().map(PanelLabTest::json).toList()));
             command.add(file.toString());
             command.add(dir.resolve(rules.size() + ".csv").toString());
-            rules.add(rule);
+            rules.add(parts.size() == 1 ? parts.get(0) : new Blend(parts));
         }
         Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
         assertThat(p.waitFor()).as(new String(p.getInputStream().readAllBytes())).isZero();
@@ -279,6 +316,12 @@ class PanelLabTest {
             double[] theirs = Files.readAllLines(dir.resolve(i + ".csv")).stream().mapToDouble(l -> Double.parseDouble(l.split(",")[1])).toArray();
             assertThat(theirs).as(rules.get(i).toString()).containsExactly(ours, within(1e-9));
         }
+    }
+
+    private static Map<String, Object> json(Rule rule) {
+        return Map.of("signal", Map.of("kind", rule.kind().name().toLowerCase(), "lookbackDays", rule.lookback(), "secondDays", rule.second(), "enter",
+                rule.enter(), "exit", rule.exit(), "hold", rule.hold()), "universeTop", rule.top(), "sizing",
+                rule.inverseVolatility() ? "inverse_volatility" : "equal", "rebalanceDays", rule.rebalance());
     }
 
     private static void write(Market m, Path file) throws IOException {
