@@ -30,6 +30,17 @@ public final class Backtester {
      * read (a 200-day average needs 200 days before its first decision) and no money moves on them.
      */
     public static BacktestResult run(List<PriceBar> series, int start, BacktestStrategy strategy, BigDecimal initialUsd, FeeModel fees) {
+        return trace(series, start, strategy, initialUsd, fees).result();
+    }
+
+    /** One fill: what it added to (or took from) each side. */
+    public record Trade(int bar, BigDecimal sol, BigDecimal usdc) {}
+
+    /** A run bar by bar: the marks after each close and every fill, for the statistics a summary cannot give. */
+    public record Trace(BacktestResult result, List<Performance.Mark> marks, List<Trade> trades) {}
+
+    /** {@link #run} keeping the whole path. */
+    public static Trace trace(List<PriceBar> series, int start, BacktestStrategy strategy, BigDecimal initialUsd, FeeModel fees) {
         Objects.requireNonNull(strategy, "strategy");
         Objects.requireNonNull(fees, "fees");
         if (initialUsd == null || initialUsd.signum() <= 0) {
@@ -50,15 +61,19 @@ public final class Backtester {
         BigDecimal costs = BigDecimal.ZERO;
         int trades = 0;
         List<Performance.Mark> marks = new ArrayList<>(bars.size());
+        List<Trade> fills = new ArrayList<>();
         for (int i = 0; i < bars.size(); i++) {
             PriceBar bar = bars.get(i);
             Execution.Fill fill = Execution.fill(h, strategy.decide(i, series.subList(0, start + i + 1), h), bar.close(), fees);
+            if (fill.traded()) {
+                fills.add(new Trade(i, fill.after().sol().subtract(h.sol()), fill.after().usdc().subtract(h.usdc())));
+            }
             h = fill.after();
             costs = costs.add(fill.costUsd());
             trades += fill.traded() ? 1 : 0;
             marks.add(mark(h, bar.close()));
         }
-        return Performance.measure(strategy.id(), bars, capital, marks, trades, costs, h);
+        return new Trace(Performance.measure(strategy.id(), bars, capital, marks, trades, costs, h), marks, fills);
     }
 
     /** Equity after the trade and the share of it in SOL (0 when the equity is 0). */

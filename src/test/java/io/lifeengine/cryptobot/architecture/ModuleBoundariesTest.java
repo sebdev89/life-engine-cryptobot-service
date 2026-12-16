@@ -154,4 +154,29 @@ class ModuleBoundariesTest {
         noSigner.check(classes);
         noWrites.check(classes);
     }
+
+    /**
+     * CRYPTO-24: backtesting, paper trading and real execution are three worlds. Research reads prices and writes its own
+     * tables; paper trading only simulates; neither can reach a signer, a proposal, a swap or a chain. And the code that
+     * can move money never reads a research verdict, so no result can turn into an order by itself.
+     */
+    @Test
+    void researchPaperAndExecutionAreSeparate() {
+        String[] money = {"io.lifeengine.cryptobot.integration.signer..", "io.lifeengine.cryptobot.integration.validator..",
+            "io.lifeengine.cryptobot.solana..", "io.lifeengine.cryptobot.core.signing..", "io.lifeengine.cryptobot.core.execution..",
+            "io.lifeengine.cryptobot.application.controlplane..", "io.lifeengine.cryptobot.application.pilot..",
+            "io.lifeengine.cryptobot.application.swap..", "io.lifeengine.cryptobot.adapters.jupiter.."};
+        noClasses().that().resideInAnyPackage("io.lifeengine.cryptobot.trading.research..", "io.lifeengine.cryptobot.application.research..",
+                        "io.lifeengine.cryptobot.trading.backtest..", "io.lifeengine.cryptobot.application.backtest..",
+                        "io.lifeengine.cryptobot.application.paper..")
+                .should().dependOnClassesThat().resideInAnyPackage(money)
+                .because("CRYPTO-24: a simulation cannot reach anything that signs or moves funds.").check(classes);
+        noClasses().that().resideInAnyPackage(money)
+                .should().dependOnClassesThat().resideInAnyPackage("io.lifeengine.cryptobot.trading.research..",
+                        "io.lifeengine.cryptobot.application.research..", "io.lifeengine.cryptobot.application.paper..")
+                .because("CRYPTO-24: a verdict is for a person to read, never an input of the execution path.").check(classes);
+        noClasses().that().resideInAPackage("io.lifeengine.cryptobot.application.paper..")
+                .should().dependOnClassesThat().resideInAPackage("io.lifeengine.cryptobot.application.research..")
+                .because("CRYPTO-24: a study does not start a paper portfolio; a person configures it.").check(classes);
+    }
 }
