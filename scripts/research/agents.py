@@ -215,7 +215,7 @@ def hidden(folder, command):
 def ask(agent, prompt, schema):
     """(answer text, model, usage). Claude and Codex run in an empty folder: no repository, no tools that write, no results."""
     if agent == "local":
-        body = {"model": LOCAL_MODEL, "stream": False, "format": schema, "options": {"temperature": 0.9, "num_ctx": 8192},
+        body = {"model": LOCAL_MODEL, "stream": False, "format": schema, "options": {"temperature": 0.9, "num_ctx": 16384},
                 "messages": [{"role": "user", "content": prompt}]}
         request = urllib.request.Request(LOCAL_URL + "/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
         with urllib.request.build_opener(NoRedirect).open(request, timeout=TIMEOUT) as r:
@@ -323,7 +323,7 @@ def propose(registry, agent, count):
         row = call(registry, agent, "IDEA", f"""You propose one testable trading hypothesis for a quantitative research lab.
 It needs an economic or statistical reason, someone on the other side of the trade, and a result that would prove it wrong. Do not
 claim a past performance figure. Cite only sources you are sure exist; otherwise leave `sources` empty. Prefer simple rules.
-Use signal.kind = {kind}. The reason must be about what that rule does, and nothing it ignores.
+Use signal.kind = {kind}, and 0 in what it does not use: {", ".join(sorted({"secondDays", "enter", "exit", "hold"} - USES[kind])) or "nothing"}. The reason must be about what that rule does, and nothing it ignores.
 
 {RULES}
 

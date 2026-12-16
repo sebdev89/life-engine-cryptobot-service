@@ -11,7 +11,7 @@
  "retryMinutes": 30,
  "localMinutes": 30,
  "jobMinutes": 60,
- "vramMb": 5000,
+ "vramMb": 7000,
  "foreignGpuPercent": 40,
  "scanner": true
 }
