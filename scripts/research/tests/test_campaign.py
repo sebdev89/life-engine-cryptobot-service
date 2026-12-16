@@ -46,7 +46,7 @@ class CampaignTest(unittest.TestCase):
             self.run_campaign()
 
     def test_a_portfolio_of_rules_reaches_the_laboratory_whole(self):
-        self.run_campaign()
+        self.run_campaign(99)
         blends = [h for h in self.sent[0][1]["hypotheses"].values() if "parts" in h]
         self.assertEqual([[p["signal"]["kind"] for p in b["parts"]] for b in blends], [["average_cross", "channel_breakout", "volatility_squeeze"]] * 3)
         self.assertEqual(len(self.sent[0][1]["hypotheses"]), len(json.loads((c.HERE / "strategies.json").read_text())))

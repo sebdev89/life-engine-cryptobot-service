@@ -316,9 +316,9 @@ def report(station, now=None):
     if station.scan.exists():
         db = sqlite3.connect(station.scan)
         s, seen, lines = scanner.report(db, 24), scanner.coverage(db), scanner.payers(db, now - DAY, station.liquidation_costs())
-        names = {"cross": "Entre exchanges", "triangle": "Triangular", "basis": "Futuro con vencimiento, por año", "making": "Market making (techo)"}
-        out += ["| Tipo | Miradas | Con ganancia teórica | Mejor neto | Dónde |", "|---|---|---|---|---|"]
-        out += [f"| {names[k['kind']]} | {k['looks']} | {k['positive']} | {k['bestNetBps'] / 100:.2f} % | {k['bestRoute']} |" for k in s["kinds"] if k["kind"] in names]
+        names = {"cross": "Entre exchanges", "triangle": "Triangular", "basis": "Futuro con vencimiento, por año y sobre todo el capital", "making": "Market making (techo)"}
+        out += ["| Tipo | Miradas | Miradas con ganancia teórica | Mejor neto | Dónde |", "|---|---|---|---|---|"]
+        out += [f"| {names[k['kind']]} | {k['looks']} | {k['positive']} | {k['bestNetBps'] / (200 if k['kind'] == 'basis' else 100):.2f} % | {k['bestRoute']} |" for k in s["kinds"] if k["kind"] in names]
         out += ["", *[f"- {names[o['kind']]}, USD {o['sizeUsd']:.0f}: {o['count']} oportunidades, {o['confirmed']} confirmadas, duración media {o['averageSeconds']} s, "
                       f"suma teórica USD {o['confirmedUsd']}." for o in s["opportunities"]]]
         if not s["opportunities"]:
@@ -362,7 +362,7 @@ def report(station, now=None):
     out += ["", "## Estación", ""]
     use = station.resources()
     if use:
-        out += [f"Andando hace {use['hours']:.1f} h, {use['restarts']} reinicios. Memoria {use['memoryMb']:.0f} MB (pico {use['peakMb']:.0f}). Procesador: {use['cores']:.2f} núcleos en promedio.", ""]
+        out += [f"Andando hace {use['hours']:.1f} h, {use['restarts']} reinicios. Memoria {use['memoryMb']:.0f} MB (pico {use['peakMb']:.0f}). Procesador: {100 * use['cores']:.1f} % de un núcleo en promedio.", ""]
     work = station.queue.db.execute("""SELECT name, sum(status='DONE') done, sum(status='REFUSED') refused, sum(status='FAILED') failed, sum(status='WAITING') waiting,
         avg(CASE WHEN status='DONE' THEN endedAt-startedAt END) seconds FROM job WHERE coalesce(endedAt, dueAt)>=? AND status<>'REPLACED' GROUP BY name""", (now - DAY,)).fetchall()
     out += ["| Trabajo | Hechos | Sin cupo o rechazados | Fallidos | Esperando | Segundos |", "|---|---|---|---|---|---|"]
