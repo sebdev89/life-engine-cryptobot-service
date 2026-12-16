@@ -160,4 +160,10 @@ public class StubRepositoriesConfiguration {
     io.lifeengine.cryptobot.application.paper.PaperRepository paperRepository() {
         return new InMemoryPaperRepository();
     }
+
+    /** CRYPTO-24: datasets, experiments and studies of the laboratory. */
+    @Bean
+    io.lifeengine.cryptobot.application.research.ResearchRepository researchRepository() {
+        return new InMemoryResearchRepository();
+    }
 }
