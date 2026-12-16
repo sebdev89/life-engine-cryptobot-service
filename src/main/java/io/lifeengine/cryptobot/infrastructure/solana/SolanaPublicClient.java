@@ -34,7 +34,8 @@ public class SolanaPublicClient {
     private final SolanaMarketProperties properties;
 
     public SolanaPublicClient(WebClient.Builder builder, SolanaMarketProperties properties) {
-        this.gecko = builder.clone().baseUrl(properties.geckoTerminalBaseUrl()).defaultHeader("Accept", "application/json").build();
+        // the trades page carries up to 300 trades, ~270 KB: over the 256 KB default
+        this.gecko = builder.clone().codecs(c -> c.defaultCodecs().maxInMemorySize(2 * 1024 * 1024)).baseUrl(properties.geckoTerminalBaseUrl()).defaultHeader("Accept", "application/json").build();
         this.jupiter = builder.clone().baseUrl(properties.jupiterBaseUrl()).defaultHeader("Accept", "application/json").build();
         this.properties = properties;
     }
@@ -52,7 +53,8 @@ public class SolanaPublicClient {
 
     public record Candle(Instant openTime, BigDecimal open, BigDecimal high, BigDecimal low, BigDecimal close, BigDecimal volumeUsd) {}
 
-    public record TokenPrice(String mint, BigDecimal priceUsd, BigDecimal change24hPct, Instant asOf) {}
+    /** Jupiter names the block of the price, not its time. */
+    public record TokenPrice(String mint, BigDecimal priceUsd, BigDecimal change24hPct) {}
 
     public Mono<PoolStats> poolStats(String poolAddress) {
         if (poolAddress == null || poolAddress.isBlank()) {
@@ -63,8 +65,29 @@ public class SolanaPublicClient {
                 .retrieve()
                 .bodyToMono(JsonNode.class)
                 .timeout(properties.timeout())
+                // a missing 24 h figure is not a 0 % change nor a market without volume
+                .filter(n -> n.at("/data/attributes/price_change_percentage").hasNonNull("h24") && n.at("/data/attributes/volume_usd").hasNonNull("h24"))
                 .map(n -> mapPool(poolAddress, n))
                 .doOnError(e -> logFailure("pool " + poolAddress, e))
+                .onErrorResume(e -> Mono.empty());
+    }
+
+    /** Time of the newest trade of the pool: the pool endpoint gives a price without a date. */
+    public Mono<Instant> lastTradeAt(String poolAddress) {
+        return gecko.get()
+                .uri("/api/v2/networks/solana/pools/{pool}/trades", poolAddress)
+                .retrieve()
+                .bodyToMono(JsonNode.class)
+                .timeout(properties.timeout())
+                .flatMap(n -> {
+                    Instant newest = null;
+                    for (JsonNode trade : n.path("data")) {
+                        Instant at = Instant.parse(trade.path("attributes").path("block_timestamp").asText());
+                        newest = newest == null || at.isAfter(newest) ? at : newest;
+                    }
+                    return Mono.justOrEmpty(newest);
+                })
+                .doOnError(e -> logFailure("trades " + poolAddress, e))
                 .onErrorResume(e -> Mono.empty());
     }
 
@@ -95,10 +118,10 @@ public class SolanaPublicClient {
                         return Mono.empty();
                     }
                     JsonNode price = entry.has("usdPrice") ? entry.get("usdPrice") : entry.get("price");
-                    if (price == null || price.isNull()) {
+                    if (price == null || price.isNull() || !entry.hasNonNull("priceChange24h")) {
                         return Mono.empty();
                     }
-                    return Mono.just(new TokenPrice(mint, new BigDecimal(price.asText()), bd(entry, "priceChange24h"), Instant.now()));
+                    return Mono.just(new TokenPrice(mint, new BigDecimal(price.asText()), bd(entry, "priceChange24h")));
                 })
                 .doOnError(e -> logFailure("jupiter " + mint, e))
                 .onErrorResume(e -> Mono.empty());

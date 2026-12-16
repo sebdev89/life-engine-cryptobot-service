@@ -38,7 +38,8 @@ class MarketIndicatorsServiceTest {
     }
 
     private MarketIndicators of(String symbol, String source) {
-        return service.forSnapshot(new MarketSnapshot(symbol, source, 100, 1, 1, HOUR)).block();
+        return service.forSnapshot("deterministic-local".equals(source) ? MarketSnapshot.demo(symbol, source, 100, 1, 1, HOUR)
+                : MarketSnapshot.market(symbol, source, 100, 1, 1d, null, "USD", HOUR, HOUR)).block();
     }
 
     private void assertUnavailable(MarketIndicators ind, String reason) {

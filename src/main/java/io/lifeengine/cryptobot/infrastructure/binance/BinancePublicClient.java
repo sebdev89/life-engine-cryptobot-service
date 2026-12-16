@@ -3,6 +3,7 @@ package io.lifeengine.cryptobot.infrastructure.binance;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -63,7 +64,9 @@ public class BinancePublicClient {
                 bd(n, "priceChangePercent"),
                 bd(n, "highPrice"),
                 bd(n, "lowPrice"),
-                bd(n, "quoteVolume"));
+                bd(n, "quoteVolume"),
+                bd(n, "volume"),
+                n.path("closeTime").asLong(0) > 0 ? Instant.ofEpochMilli(n.path("closeTime").asLong()) : null);
     }
 
     private static BigDecimal bd(JsonNode n, String field) {
@@ -89,7 +92,9 @@ public class BinancePublicClient {
             BigDecimal change24hPct,
             BigDecimal high24h,
             BigDecimal low24h,
-            BigDecimal quoteVolume24h) {
+            BigDecimal quoteVolume24h,
+            BigDecimal baseVolume24h,
+            Instant closeTime) {
 
         public BinanceTicker24h {
             if (lastPrice == null) lastPrice = BigDecimal.ZERO;
@@ -97,6 +102,7 @@ public class BinancePublicClient {
             if (high24h == null) high24h = BigDecimal.ZERO;
             if (low24h == null) low24h = BigDecimal.ZERO;
             if (quoteVolume24h == null) quoteVolume24h = BigDecimal.ZERO;
+            if (baseVolume24h == null) baseVolume24h = BigDecimal.ZERO;
         }
 
         public BigDecimal changePctScaled() {

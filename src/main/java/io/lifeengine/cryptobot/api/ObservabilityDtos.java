@@ -1,5 +1,6 @@
 package io.lifeengine.cryptobot.api;
 
+import io.lifeengine.cryptobot.application.MarketPrices;
 import io.lifeengine.cryptobot.domain.IndicatorSnapshot;
 import io.lifeengine.cryptobot.domain.MarketObservation;
 import io.lifeengine.cryptobot.domain.PriceZone;
@@ -76,11 +77,13 @@ public final class ObservabilityDtos {
             Instant validUntil,
             String label,
             Instant createdAt,
-            Instant updatedAt) {
+            Instant updatedAt,
+            /* a row of the demo migration, not market data */
+            boolean synthetic) {
         public static PriceZoneResponse from(PriceZone z) {
             return new PriceZoneResponse(z.id(), z.symbol(), z.timeframe(), z.zoneKind(),
                     z.lowerBound(), z.upperBound(), z.confidence(), z.validFrom(), z.validUntil(),
-                    z.label(), z.createdAt(), z.updatedAt());
+                    z.label(), z.createdAt(), z.updatedAt(), MarketPrices.isDemoRow(z.id()));
         }
     }
 
@@ -114,11 +117,13 @@ public final class ObservabilityDtos {
             BigDecimal spreadBps,
             BigDecimal liquidityScore,
             String regime,
-            Instant createdAt) {
+            Instant createdAt,
+            /* a row of the demo migration, not market data */
+            boolean synthetic) {
         public static MarketObservationResponse from(MarketObservation o) {
             return new MarketObservationResponse(o.id(), o.symbol(), o.venue(), o.observedAt(),
                     o.timeframe(), o.lastPrice(), o.changePct24h(), o.volumeQuote24h(), o.spreadBps(),
-                    o.liquidityScore(), o.regime(), o.createdAt());
+                    o.liquidityScore(), o.regime(), o.createdAt(), MarketPrices.isDemoRow(o.id()));
         }
     }
 
@@ -151,10 +156,12 @@ public final class ObservabilityDtos {
             String tags,
             UUID linkedWatchlistId,
             Instant createdAt,
-            Instant updatedAt) {
+            Instant updatedAt,
+            /* a row of the demo migration, not market data */
+            boolean synthetic) {
         public static TradeJournalEntryResponse from(TradeJournalEntry j) {
             return new TradeJournalEntryResponse(j.id(), j.symbol(), j.entryTime(), j.title(), j.body(),
-                    j.sentiment(), j.tags(), j.linkedWatchlistId(), j.createdAt(), j.updatedAt());
+                    j.sentiment(), j.tags(), j.linkedWatchlistId(), j.createdAt(), j.updatedAt(), MarketPrices.isDemoRow(j.id()));
         }
     }
 
@@ -183,10 +190,12 @@ public final class ObservabilityDtos {
             Instant computedAt,
             BigDecimal valueNumeric,
             String valueJson,
-            Instant createdAt) {
+            Instant createdAt,
+            /* a row of the demo migration, not market data */
+            boolean synthetic) {
         public static IndicatorSnapshotResponse from(IndicatorSnapshot s) {
             return new IndicatorSnapshotResponse(s.id(), s.symbol(), s.timeframe(), s.indicatorName(),
-                    s.period(), s.computedAt(), s.valueNumeric(), s.valueJson(), s.createdAt());
+                    s.period(), s.computedAt(), s.valueNumeric(), s.valueJson(), s.createdAt(), MarketPrices.isDemoRow(s.id()));
         }
     }
 }

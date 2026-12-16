@@ -3,7 +3,6 @@ package io.lifeengine.cryptobot.application;
 import io.lifeengine.cryptobot.adapters.marketdata.CoinbaseCandleHistory;
 import io.lifeengine.cryptobot.domain.MarketIndicators;
 import io.lifeengine.cryptobot.domain.MarketSnapshot;
-import io.lifeengine.cryptobot.infrastructure.snapshot.DeterministicLocalSnapshotProvider;
 import io.lifeengine.cryptobot.trading.backtest.PriceBar;
 import io.lifeengine.cryptobot.trading.indicators.Indicators;
 import java.time.Clock;
@@ -49,7 +48,7 @@ public class MarketIndicatorsService {
     }
 
     public Mono<MarketIndicators> forSnapshot(MarketSnapshot snapshot) {
-        if (DeterministicLocalSnapshotProvider.ID.equals(snapshot.source())) {
+        if (snapshot.synthetic()) {
             return Mono.just(MarketIndicators.unavailable("the price is a local demo value, not market data"));
         }
         Optional<String> product = product(snapshot.symbol());
@@ -86,7 +85,8 @@ public class MarketIndicatorsService {
         return new MarketIndicators(values, "coinbase:" + product, "1h", bars.get(bars.size() - 1).time().plusSeconds(g), null);
     }
 
-    static Optional<String> product(String symbol) {
+    /** The Coinbase product that prices {@code symbol} in USD. */
+    public static Optional<String> product(String symbol) {
         for (String quote : List.of("USDT", "USDC", "USD")) {
             if (symbol.endsWith(quote)) {
                 return Optional.ofNullable(PRODUCTS.get(symbol.substring(0, symbol.length() - quote.length())));

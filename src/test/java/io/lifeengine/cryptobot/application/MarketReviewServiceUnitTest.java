@@ -57,7 +57,7 @@ class MarketReviewServiceUnitTest {
                     @Override
                     public Mono<MarketSnapshot> snapshot(String symbol) {
                         return Mono.just(
-                                new MarketSnapshot(symbol, "test-stub", 50_000.0, 2.5, 1_000.0, Instant.parse("2026-05-20T13:00:00Z")));
+                                MarketSnapshot.market(symbol, "test-stub", 50_000.0, 2.5, 1_000.0, null, "USD", Instant.parse("2026-05-20T13:00:00Z"), Instant.parse("2026-05-20T13:00:05Z")));
                     }
                 };
         RuntimeClient runtimeClient =
@@ -111,7 +111,7 @@ class MarketReviewServiceUnitTest {
                 .thenReturn(Flux.empty());
         MarketReviewRunService runService = new MarketReviewRunService(repo, runtimeClient, json);
 
-        MarketReviewService service = new MarketReviewService(snapshotProvider, runtimeClient, runService, json, new MarketIndicatorsService(null) {
+        MarketReviewService service = new MarketReviewService(new MarketPrices(snapshotProvider, new io.lifeengine.cryptobot.infrastructure.snapshot.SnapshotProviderProperties("x", null, null)), runtimeClient, runService, json, new MarketIndicatorsService(null) {
                     @Override
                     public Mono<io.lifeengine.cryptobot.domain.MarketIndicators> forSnapshot(MarketSnapshot snapshot) {
                         return Mono.just(io.lifeengine.cryptobot.domain.MarketIndicators.unavailable("no candles in this test"));
@@ -214,5 +214,19 @@ class MarketReviewServiceUnitTest {
         Assertions.assertThat(reconciled.metadata()).containsEntry("toolCallCount", 2);
         Assertions.assertThat(reconciled.metadata()).containsEntry("riskLevel", "LOW");
         Assertions.assertThat(reconciled.metadata()).containsEntry("approved", true);
+    }
+
+    @Test
+    void execute_stopsBeforeTheRuntimeWhenThePriceIsStale() {
+        MarketSnapshotProvider stale = Mockito.mock(MarketSnapshotProvider.class);
+        Instant now = Instant.parse("2026-12-16T05:30:00Z");
+        Mockito.when(stale.snapshot("BTCUSDT"))
+                .thenReturn(Mono.just(MarketSnapshot.market("BTCUSDT", "x", 45_000, 2.5, 1d, null, "USD", now.minusSeconds(900), now)));
+        RuntimeClient runtime = Mockito.mock(RuntimeClient.class);
+        MarketReviewService service = new MarketReviewService(new MarketPrices(stale, new io.lifeengine.cryptobot.infrastructure.snapshot.SnapshotProviderProperties("x", null, null)), runtime, null, new ObjectMapper(), null);
+
+        Assertions.assertThatThrownBy(() -> service.execute(new MarketReviewRequest("BTCUSDT", null), "tok").block())
+                .isInstanceOf(io.lifeengine.cryptobot.domain.PriceUnavailableException.class);
+        Mockito.verifyNoInteractions(runtime);
     }
 }

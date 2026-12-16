@@ -33,7 +33,7 @@ import reactor.core.scheduler.Schedulers;
  *
  * <ol>
  *   <li>Validate + normalize the symbol.
- *   <li>Compute the inline snapshot via the active {@link MarketSnapshotProvider}.
+ *   <li>Compute the inline snapshot via the active {@link MarketPrices}; without a usable price the review stops here.
  *   <li>Compute a deterministic signal from the 24 h change (in-process; no LLM) and attach real indicators.
  *   <li>Build the runtime input JSON (matches {@code cryptobot.market-review-input.v1}).
  *   <li>POST {@code /api/runtime/runs} on life-engine-runtime, propagating the caller's JWT.
@@ -46,7 +46,7 @@ public class MarketReviewService {
     private static final Logger log = LoggerFactory.getLogger(MarketReviewService.class);
     private static final String INPUT_CONTRACT_ID = "cryptobot.market-review-input.v1";
 
-    private final MarketSnapshotProvider snapshotProvider;
+    private final MarketPrices prices;
     private final RuntimeClient runtimeClient;
     private final MarketReviewRunService marketReviewRunService;
     private final ObjectMapper objectMapper;
@@ -56,23 +56,23 @@ public class MarketReviewService {
 
     /** Test-friendly: no metrics exported. */
     public MarketReviewService(
-            MarketSnapshotProvider snapshotProvider,
+            MarketPrices prices,
             RuntimeClient runtimeClient,
             MarketReviewRunService marketReviewRunService,
             ObjectMapper objectMapper,
             MarketIndicatorsService indicators) {
-        this(snapshotProvider, runtimeClient, marketReviewRunService, objectMapper, indicators, CryptobotMetrics.noop());
+        this(prices, runtimeClient, marketReviewRunService, objectMapper, indicators, CryptobotMetrics.noop());
     }
 
     @Autowired
     public MarketReviewService(
-            MarketSnapshotProvider snapshotProvider,
+            MarketPrices prices,
             RuntimeClient runtimeClient,
             MarketReviewRunService marketReviewRunService,
             ObjectMapper objectMapper,
             MarketIndicatorsService indicators,
             CryptobotMetrics metrics) {
-        this.snapshotProvider = snapshotProvider;
+        this.prices = prices;
         this.runtimeClient = runtimeClient;
         this.marketReviewRunService = marketReviewRunService;
         this.objectMapper = objectMapper;
@@ -98,8 +98,8 @@ public class MarketReviewService {
                         ? "cryptobot-mr-" + marketReviewId
                         : request.correlationId();
 
-        return snapshotProvider
-                .snapshot(symbol)
+        return prices
+                .require(symbol)
                 .flatMap(
                         snapshot ->
                                 triggerRuntime(snapshot, marketReviewId, correlationId, bearerToken)

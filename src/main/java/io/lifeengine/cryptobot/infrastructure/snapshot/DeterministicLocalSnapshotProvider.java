@@ -29,12 +29,17 @@ public class DeterministicLocalSnapshotProvider implements MarketSnapshotProvide
     }
 
     @Override
+    public boolean synthetic() {
+        return true;
+    }
+
+    @Override
     public Mono<MarketSnapshot> snapshot(String symbol) {
         int hash = Math.abs(symbol.hashCode());
         double price = 10_000 + (hash % 90_000) + (hash % 1000) / 100.0;
         double change = -5.0 + ((hash % 1001) / 100.0);
         double volume = 1_000 + (hash % 250_000);
         return Mono.just(
-                new MarketSnapshot(symbol, ID, price, change, volume, Instant.now(clock)));
+                MarketSnapshot.demo(symbol, ID, price, change, volume, Instant.now(clock)));
     }
 }

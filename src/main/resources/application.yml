@@ -64,8 +64,12 @@ cryptobot:
     request-timeout-seconds: ${CRYPTOBOT_S2S_TIMEOUT_SECONDS:5}
   snapshot:
     # deterministic-local (default, offline) · binance-public (api.binance.com ticker 24h) ·
-    # solana-public (GeckoTerminal pool + Jupiter price; keyless). All read-only.
+    # solana-public (GeckoTerminal pool, Coinbase for BTC/ETH/SOL, Jupiter price; keyless). All read-only.
+    # Only deterministic-local makes prices up, and marks them synthetic; the others answer 503 without one.
     provider: ${CRYPTOBOT_SNAPSHOT_PROVIDER:deterministic-local}
+    # a price whose source dates it further back than this is refused (PRICE_STALE)
+    max-age: ${CRYPTOBOT_SNAPSHOT_MAX_AGE:5m}
+    coinbase-base-url: ${CRYPTOBOT_SNAPSHOT_COINBASE_BASE_URL:https://api.exchange.coinbase.com}
   security:
     enabled: ${CRYPTOBOT_SECURITY_ENABLED:true}
   binance:
