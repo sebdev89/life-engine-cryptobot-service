@@ -108,6 +108,7 @@ class RouteContractTest {
             "PUT /api/cryptobot/demo/price",
             "DELETE /api/cryptobot/demo/price",
             "GET /api/cryptobot/receipts/signing-key",
+            "GET /api/cryptobot/receipts/signing-keys",
             "GET /api/cryptobot/receipts/{receiptHash}",
             "POST /api/cryptobot/receipts/{receiptHash}/verify",
             "GET /api/cryptobot/proposals/{proposalId}/receipts",

@@ -10,6 +10,7 @@ import io.lifeengine.cryptobot.core.receipts.ReceiptCanonicalizer;
 import io.lifeengine.cryptobot.core.receipts.ReceiptEdge;
 import io.lifeengine.cryptobot.core.receipts.ReceiptInput;
 import io.lifeengine.cryptobot.core.receipts.ReceiptKind;
+import io.lifeengine.cryptobot.core.receipts.ReceiptKeyring;
 import io.lifeengine.cryptobot.core.receipts.ReceiptSigningKey;
 import io.lifeengine.cryptobot.core.receipts.ReproducibilityLevel;
 import io.lifeengine.cryptobot.infrastructure.persistence.controlplane.ReceiptRepository;
@@ -67,6 +68,7 @@ public class ReceiptService {
             boolean bodyMatchesCanonical,
             boolean signatureValid,
             String keyId,
+            ReceiptKeyring.KeyStatus keyStatus,
             boolean parentsPresent,
             ReproducibilityLevel level,
             Boolean reproduced,
@@ -80,7 +82,7 @@ public class ReceiptService {
     }
 
     private final ReceiptRepository repository;
-    private final ReceiptSigningKey key;
+    private final ReceiptKeyring keyring;
     private final DeterministicReproducer reproducer;
     private final CryptobotMetrics metrics;
     private final Clock clock;
@@ -94,23 +96,32 @@ public class ReceiptService {
         this(repository, key, new DeterministicReproducer(), metrics);
     }
 
-    @Autowired
     public ReceiptService(ReceiptRepository repository, ReceiptSigningKey key, DeterministicReproducer reproducer, CryptobotMetrics metrics) {
+        this(repository, new ReceiptKeyring(key, List.of()), reproducer, metrics);
+    }
+
+    @Autowired
+    public ReceiptService(ReceiptRepository repository, ReceiptKeyring keyring, DeterministicReproducer reproducer, CryptobotMetrics metrics) {
         this.repository = repository;
-        this.key = key;
+        this.keyring = keyring;
         this.reproducer = reproducer;
         this.metrics = metrics;
         this.clock = Clock.systemUTC();
     }
 
     public ReceiptSigningKey signingKey() {
-        return key;
+        return keyring.active();
+    }
+
+    public ReceiptKeyring keyring() {
+        return keyring;
     }
 
     /** Pure: the receipt as it would be stored (hash + signature), without touching the store. Used by verify and by tests. */
     public IntelligenceReceipt seal(ReceiptBody body) {
         byte[] canonical = ReceiptCanonicalizer.canonicalBytes(body);
         String hash = ReceiptCanonicalizer.receiptHash(canonical);
+        ReceiptSigningKey key = keyring.active();
         byte[] signature = key.sign(ReceiptCanonicalizer.signingMessage(hash));
         return new IntelligenceReceipt(hash, ReceiptCanonicalizer.HASH_DOMAIN, body, new String(canonical, StandardCharsets.UTF_8),
                 new IntelligenceReceipt.Signature("ed25519", key.keyId(), Base64.getEncoder().encodeToString(signature)), null, clock.instant());
@@ -244,7 +255,7 @@ public class ReceiptService {
 
     /**
      * Recomputes everything from what is stored: the canonical bytes must hash to the id, the JSON
-     * body must canonicalise to those bytes, the signature must verify under the service key, and
+     * body must canonicalise to those bytes, the signature must verify under the key the receipt names (active or retired), and
      * every parent must exist. For an L1 receipt of a known engine the engine is run
      * again on the stored input and {@code reproduced} says whether it produced the same output
      * hash — a receipt is never marked reproduced because it says so.
@@ -263,21 +274,14 @@ public class ReceiptService {
         } catch (RuntimeException ex) {
             bodyOk = false;
         }
-        boolean sigOk = false;
-        if (r.signature() != null && key.keyId().equals(r.signature().keyId())) {
-            try {
-                sigOk = key.verify(ReceiptCanonicalizer.signingMessage(r.receiptHash()), Base64.getDecoder().decode(r.signature().signatureBase64()));
-            } catch (IllegalArgumentException ex) {
-                sigOk = false;
-            }
-        }
-        final boolean signatureValid = sigOk;
+        final boolean signatureValid = signatureValid(r);
         final boolean bodyValid = bodyOk;
         Mono<Boolean> parentsOk = repository.existingInTenant(r.parents(), r.body().tenantId()).count()
                 .map(found -> found == r.parents().size())
                 .defaultIfEmpty(r.parents().isEmpty());
         return Mono.zip(parentsOk, reproduce(r))
                 .map(t -> new Verification(r.receiptHash(), hashOk, bodyValid, signatureValid, r.signature() == null ? null : r.signature().keyId(),
+                        keyring.status(r.signature() == null ? null : r.signature().keyId()),
                         t.getT1(), r.body().reproducibility(), t.getT2().reproduced(), t.getT2()))
                 .doOnNext(v -> {
                     metrics.intelligenceReceipt(v.valid() ? "verified" : "invalid");
@@ -292,6 +296,19 @@ public class ReceiptService {
                                 v.receiptHash(), v.hashMatchesCanonical(), v.bodyMatchesCanonical(), v.signatureValid(), v.parentsPresent(), v.reproduced());
                     }
                 });
+    }
+
+    /** Under the key the receipt names, active or retired. */
+    boolean signatureValid(IntelligenceReceipt r) {
+        if (r.signature() == null || r.signature().signatureBase64() == null) {
+            return false;
+        }
+        try {
+            return keyring.verify(r.signature().keyId(), ReceiptCanonicalizer.signingMessage(r.receiptHash()),
+                    Base64.getDecoder().decode(r.signature().signatureBase64()));
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
     }
 
     /** L1 re-execution: only receipts that claim L1 from an engine this build knows are looked up and re-run. */

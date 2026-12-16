@@ -51,6 +51,9 @@ public interface ReceiptRepository {
 
     Mono<IntelligenceReceipt> findLatestByWalletAndKind(UUID walletId, ReceiptKind kind);
 
+    /** The newest receipt signed by each key id. */
+    Flux<IntelligenceReceipt> newestPerKey();
+
     Flux<ReceiptEdge> parentsOf(String childHash);
 
     Flux<ReceiptEdge> childrenOf(String parentHash);

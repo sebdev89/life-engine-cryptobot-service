@@ -8,6 +8,7 @@ import io.lifeengine.cryptobot.application.receipt.ReceiptService;
 import io.lifeengine.cryptobot.core.receipts.IntelligenceReceipt;
 import io.lifeengine.cryptobot.core.receipts.ReceiptCanonicalizer;
 import io.lifeengine.cryptobot.core.receipts.ReceiptEdge;
+import io.lifeengine.cryptobot.core.receipts.ReceiptKeyring;
 import io.lifeengine.cryptobot.security.CryptobotPrincipal;
 import java.util.List;
 import java.util.UUID;
@@ -54,6 +55,12 @@ public class ReceiptsController {
     public SigningKeyView signingKey() {
         return new SigningKeyView(receipts.signingKey().keyId(), "ed25519", receipts.signingKey().publicKeyHex(),
                 ReceiptCanonicalizer.HASH_DOMAIN, ReceiptCanonicalizer.SIGNATURE_DOMAIN, "RFC 8785 (JCS)");
+    }
+
+    /** Every key that ever signed a receipt here, active first: what an offline verifier needs for an old one. */
+    @GetMapping("/receipts/signing-keys")
+    public List<ReceiptKeyring.PublicKeyEntry> signingKeys() {
+        return receipts.keyring().publicKeys();
     }
 
     @GetMapping("/receipts/{receiptHash}")

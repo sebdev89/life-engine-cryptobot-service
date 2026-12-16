@@ -360,6 +360,13 @@ public final class InMemoryControlPlaneRepositories {
             }
 
             @Override
+            public Flux<IntelligenceReceipt> newestPerKey() {
+                Map<String, IntelligenceReceipt> newest = new java.util.TreeMap<>();
+                RECEIPTS.values().forEach(r -> newest.merge(r.signature().keyId(), r, (a, b) -> b.createdAt().isAfter(a.createdAt()) ? b : a));
+                return Flux.fromIterable(newest.values());
+            }
+
+            @Override
             public Mono<DeterministicInference> findInference(String receiptHash) {
                 return Mono.justOrEmpty(INFERENCES.get(receiptHash));
             }

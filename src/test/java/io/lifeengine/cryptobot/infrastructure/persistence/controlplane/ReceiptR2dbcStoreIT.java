@@ -14,6 +14,7 @@ import io.lifeengine.cryptobot.core.receipts.IntelligenceReceipt;
 import io.lifeengine.cryptobot.core.receipts.ReceiptBody;
 import io.lifeengine.cryptobot.core.receipts.ReceiptEdge;
 import io.lifeengine.cryptobot.core.receipts.ReceiptInput;
+import io.lifeengine.cryptobot.core.receipts.ReceiptKeyring;
 import io.lifeengine.cryptobot.core.receipts.ReceiptKind;
 import io.lifeengine.cryptobot.core.receipts.ReceiptSigningKey;
 import io.lifeengine.cryptobot.core.receipts.ReproducibilityLevel;
@@ -110,6 +111,23 @@ class ReceiptR2dbcStoreIT {
         Long artifacts = db.sql("SELECT count(*) AS n FROM artifact WHERE receipt_hash = :h").bind("h", issued.receiptHash())
                 .map((row, meta) -> row.get("n", Long.class)).one().block();
         assertThat(artifacts).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("the newest receipt of each key id comes back whole, so the key audit can check its signature")
+    void newestPerKey() {
+        ReceiptSigningKey old = ReceiptSigningKey.generate("old-" + UUID.randomUUID());
+        ReceiptSigningKey now = ReceiptSigningKey.generate("now-" + UUID.randomUUID());
+        ReceiptService before = new ReceiptService(store, old);
+        String tenant = UUID.randomUUID().toString();
+        before.issue(ReceiptDraft.of(body(ReceiptKind.WALLET_SNAPSHOT, "a", List.of(), tenant))).block();
+        IntelligenceReceipt second = before.issue(ReceiptDraft.of(body(ReceiptKind.WALLET_SNAPSHOT, "b", List.of(), tenant))).block();
+        ReceiptService after = new ReceiptService(store, new ReceiptKeyring(now, List.of(old.keyId() + ":" + old.publicKeyHex())),
+                new io.lifeengine.cryptobot.application.receipt.DeterministicReproducer(), io.lifeengine.cryptobot.observability.CryptobotMetrics.noop());
+        IntelligenceReceipt third = after.issue(ReceiptDraft.of(body(ReceiptKind.WALLET_SNAPSHOT, "c", List.of(), tenant))).block();
+        List<IntelligenceReceipt> newest = store.newestPerKey().filter(r -> r.body().tenantId().equals(tenant)).collectList().block();
+        assertThat(newest).extracting(IntelligenceReceipt::receiptHash).containsExactlyInAnyOrder(second.receiptHash(), third.receiptHash());
+        assertThat(newest).allSatisfy(r -> assertThat(after.verify(r).block().valid()).isTrue());
     }
 
     @Test

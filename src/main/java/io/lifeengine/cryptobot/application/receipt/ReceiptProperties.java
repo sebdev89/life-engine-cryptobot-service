@@ -1,6 +1,7 @@
 package io.lifeengine.cryptobot.application.receipt;
 
 import java.time.Duration;
+import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
@@ -20,10 +21,15 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *   <li>{@code reuse-window} — an internal ticket: how old a {@code MARKET_ANALYSIS} may be for a new
  *       {@code STRATEGY} of the same wallet and asset to declare {@code REUSES} it instead of
  *       requiring a fresh run (Endgame §19 step 3: "&lt; 1 h"). {@code PT0S} disables reuse.
+ *   <li>{@code retired-keys} — {@code keyId:publicKeyHex} of every key that signed before the current one. Public;
+ *       a key is added here in the same change that replaces it and never removed.
+ *   <li>{@code require-persistent} — refuse to start without a signing key and a salt secret, instead of making
+ *       up ones that die with the process.
  * </ul>
  */
 @ConfigurationProperties(prefix = "cryptobot.receipts")
-public record ReceiptProperties(String keyId, String signingKey, String saltSecret, String priceTableVersion, Duration reuseWindow) {
+public record ReceiptProperties(String keyId, String signingKey, String saltSecret, String priceTableVersion, Duration reuseWindow,
+        List<String> retiredKeys, boolean requirePersistent) {
 
     public static final Duration DEFAULT_REUSE_WINDOW = Duration.ofHours(1);
 
@@ -32,6 +38,7 @@ public record ReceiptProperties(String keyId, String signingKey, String saltSecr
         signingKey = signingKey == null || signingKey.isBlank() ? null : signingKey.trim();
         saltSecret = saltSecret == null || saltSecret.isBlank() ? null : saltSecret.trim();
         priceTableVersion = priceTableVersion == null || priceTableVersion.isBlank() ? "none" : priceTableVersion.trim();
+        retiredKeys = retiredKeys == null ? List.of() : retiredKeys.stream().filter(k -> !k.isBlank()).toList();
         reuseWindow = reuseWindow == null ? DEFAULT_REUSE_WINDOW : reuseWindow.isNegative() ? Duration.ZERO : reuseWindow;
     }
 }

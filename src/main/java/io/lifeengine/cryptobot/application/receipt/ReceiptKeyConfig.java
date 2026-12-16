@@ -1,11 +1,13 @@
 package io.lifeengine.cryptobot.application.receipt;
 
+import io.lifeengine.cryptobot.core.receipts.ReceiptKeyring;
 import io.lifeengine.cryptobot.core.receipts.ReceiptSigningKey;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Locale;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Bean;
@@ -23,7 +25,9 @@ public class ReceiptKeyConfig {
     @Bean
     public ReceiptSigningKey receiptSigningKey(ReceiptProperties props) {
         if (props.signingKey() == null) {
-            ReceiptSigningKey ephemeral = ReceiptSigningKey.generate(props.keyId() == null ? "ephemeral" : props.keyId());
+            requireNotPersistent(props, "cryptobot.receipts.signing-key");
+            // its own id: two processes must not sign with different keys under the same name
+            ReceiptSigningKey ephemeral = ReceiptSigningKey.generate("ephemeral-" + UUID.randomUUID().toString().substring(0, 8));
             log.warn("receipt_signing_key_ephemeral keyId={} publicKey={} — no cryptobot.receipts.signing-key configured:"
                     + " receipts signed by this process cannot be verified after a restart", ephemeral.keyId(), ephemeral.publicKeyHex());
             return ephemeral;
@@ -37,8 +41,22 @@ public class ReceiptKeyConfig {
     }
 
     @Bean
+    public ReceiptKeyring receiptKeyring(ReceiptSigningKey active, ReceiptProperties props) {
+        ReceiptKeyring ring = new ReceiptKeyring(active, props.retiredKeys());
+        log.info("receipt_keyring keys={}", ring.publicKeys().stream().map(k -> k.keyId() + ":" + k.status()).toList());
+        return ring;
+    }
+
+    private static void requireNotPersistent(ReceiptProperties props, String missing) {
+        if (props.requirePersistent()) {
+            throw new IllegalStateException(missing + " is required here (cryptobot.receipts.require-persistent=true)");
+        }
+    }
+
+    @Bean
     public TenantSalts tenantSalts(ReceiptProperties props) {
         if (props.saltSecret() == null) {
+            requireNotPersistent(props, "cryptobot.receipts.salt-secret");
             byte[] secret = new byte[32];
             new SecureRandom().nextBytes(secret);
             log.warn("receipt_salt_secret_ephemeral — no cryptobot.receipts.salt-secret configured: prompt commitments made by this"

@@ -166,6 +166,12 @@ public class ReceiptR2dbcStore implements ReceiptRepository {
     }
 
     @Override
+    public Flux<IntelligenceReceipt> newestPerKey() {
+        return db.sql("SELECT DISTINCT ON (r.key_id) " + COLS + " FROM intelligence_receipt r ORDER BY r.key_id, r.created_at DESC")
+                .map((row, meta) -> read(row)).all();
+    }
+
+    @Override
     public Flux<ReceiptEdge> parentsOf(String childHash) {
         return db.sql("SELECT child_hash, parent_hash, role FROM receipt_edge WHERE child_hash = :child ORDER BY parent_hash")
                 .bind("child", childHash).map((row, meta) -> edge(row)).all();
