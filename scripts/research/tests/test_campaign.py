@@ -49,7 +49,7 @@ class CampaignTest(unittest.TestCase):
         self.run_campaign(99)
         blends = [h for h in self.sent[0][1]["hypotheses"].values() if "parts" in h]
         self.assertEqual([[p["signal"]["kind"] for p in b["parts"]] for b in blends], [["average_cross", "channel_breakout", "volatility_squeeze"]] * 3)
-        self.assertEqual(len(self.sent[0][1]["hypotheses"]), len(json.loads((c.HERE / "strategies.json").read_text())))
+        self.assertEqual(len(self.sent[0][1]["hypotheses"]), min(c.BUDGET, len(json.loads((c.HERE / "strategies.json").read_text()))))
 
     def test_a_campaign_that_died_runs_again_as_planned_and_costs_nothing_new(self):
         with mock.patch.object(c, "laboratory", side_effect=RuntimeError), self.assertRaises(RuntimeError):
