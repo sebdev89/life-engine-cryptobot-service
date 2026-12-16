@@ -1,5 +1,5 @@
 {
- "note": "Entry-level public fees, in percent. Taken on 2026-12-16 from comparison pages, not from an account; where sources disagree, the highest.",
+ "note": "Entry-level public fees, in percent, checked on 2026-12-16 on the pages of each exchange: Binance spot, Kraken, Bybit, Bitstamp and OKX spot agree. OKX and Binance futures were seen only in examples or regional tables. Coinbase depends on the region (taker 0.10 to 0.90); the one here is above all of them. An account may pay something else.",
  "everySeconds": 15,
  "triangleEverySeconds": 30,
  "fundingEverySeconds": 600,
