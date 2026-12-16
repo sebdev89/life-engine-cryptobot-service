@@ -26,7 +26,8 @@ def core(idea):
 def register_base(registry):
     """The rules Sebastián approved enter as any other idea, signed as `base`."""
     with registry.alone():
-        known = {agents.rule_key(r["value"]) for r in agents.ideas(registry)}
+        done = agents.judged(registry)  # an idea of an agent that only waits, or was discarded, does not take the place of an approved one
+        known = {agents.rule_key(r["value"]) for r in agents.ideas(registry) if r["agent"] == "base" or r["hash"] in done}
         for idea in json.loads((HERE / "strategies.json").read_text()):
             for rule in [{**idea, **p} for p in idea["parts"]] if "parts" in idea else [idea]:
                 rule = {k: v for k, v in rule.items() if k != "parts"}

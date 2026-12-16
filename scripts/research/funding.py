@@ -46,9 +46,9 @@ def study(paid):
     for y, rows in years.items():
         days = (rows[-1][0] - rows[0][0]) / DAY + 1 / 3
         out[y] = {"days": round(days), "collected": round(100 * sum(r for _, r in rows), 2), "netOnMoney": round(50 * (sum(r for _, r in rows) - ROUND_TRIP), 2)}
-    days = [daily[d] for d in sorted(daily)]
-    worst = min(sum(days[i:i + 30]) for i in range(max(1, len(days) - 29)))
-    return {"years": out, "negativePayments": round(100 * sum(r < 0 for r in paid.values()) / len(paid), 1), "worst30Days": round(100 * worst, 2)}
+    whole = [sum(daily[d + i] for i in range(30)) for d in daily if all(d + i in daily for i in range(30))]
+    holes = max(daily) - min(daily) + 1 - len(daily)
+    return {"years": out, "negativePayments": round(100 * sum(r < 0 for r in paid.values()) / len(paid), 1), "worst30Days": round(100 * min(whole), 2) if whole else None, "daysWithoutPayments": holes}
 
 
 def main():
@@ -60,7 +60,7 @@ def main():
         result = {c: {**study(paid), "archivesSha256": sha} for c, (paid, sha) in zip(COINS, pool.map(payments, COINS))}
     (a.data / "funding.json").write_text(json.dumps(result, indent=1) + "\n")
     for c, r in result.items():
-        print(c, {y: v["netOnMoney"] for y, v in r["years"].items()}, "negative", r["negativePayments"], "% worst 30 days", r["worst30Days"])
+        print(c, {y: v["netOnMoney"] for y, v in r["years"].items()}, "negative", r["negativePayments"], "% worst 30 days", r["worst30Days"], "days without", r["daysWithoutPayments"])
 
 
 if __name__ == "__main__":

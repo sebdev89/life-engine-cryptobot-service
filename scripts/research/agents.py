@@ -325,7 +325,8 @@ Already proposed with this rule, do something different:
 def review(registry, agent):
     reviewed = {(r["idea"], r["agent"]) for r in registry.rows() if r["kind"] == "REVIEW" and r["status"] == "OK"}
     for idea in ideas(registry):
-        if idea["agent"] == agent or (idea["hash"], agent) in reviewed:
+        # the base was approved by a person, and for a judged one the opinion comes late: either would use up a call for nothing
+        if idea["agent"] in (agent, "base") or (idea["hash"], agent) in reviewed or idea["hash"] in judged(registry):
             continue
         row = call(registry, agent, "REVIEW", f"""You review a trading hypothesis before a lab spends statistical budget on it. Every test makes all the
 others harder to pass, so discard what is weak. Discard when the rule does not follow from the reason, when nobody would be on the
@@ -348,11 +349,12 @@ def judged(registry):
 
 def queue(registry):
     """Waiting for the laboratory: reviewed by someone else and discarded by nobody."""
-    out = []
+    out, done = [], judged(registry)
+    tested = {rule_key(r["value"]) for r in ideas(registry) if r["hash"] in done}
     for idea in ideas(registry):
         votes = [r["value"] for r in registry.rows() if r["kind"] == "REVIEW" and r["status"] == "OK" and r["idea"] == idea["hash"]
                  and r["agent"] != idea["agent"]]
-        if idea["hash"] not in judged(registry) and votes and all(v["verdict"] == "TEST" and v["ruleMatchesReason"] for v in votes):
+        if rule_key(idea["value"]) not in tested and votes and all(v["verdict"] == "TEST" and v["ruleMatchesReason"] for v in votes):
             out.append(idea)
     return out
 

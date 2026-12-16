@@ -52,7 +52,9 @@ def files(data):
 
 def extend(asset, last, candles):
     """[(asset, candles)]: the same coin goes on, or the ticker now belongs to another one and gets another name."""
-    candles = [c for c in candles if history.sane(c) and float(c[5]) > 0]
+    if not all(map(history.sane, candles)):
+        raise OSError(f"{asset}: the exchange sent a candle that cannot be")  # dropping it would leave a hole that nobody asks for again
+    candles = [c for c in candles if float(c[5]) > 0]
     parts = history.segments(([last] if last else []) + candles)
     if last:
         parts[0] = parts[0][1:]
@@ -69,8 +71,10 @@ def fetch(data, until):
             if symbol not in tail or candles[-1][0] > tail[symbol][1][0]:
                 tail[symbol] = asset, candles[-1]
     info = json.loads(history.get(API + "exchangeInfo?permissions=SPOT"))
-    symbols = sorted(s["symbol"] for s in info["symbols"] if s["quoteAsset"] == "USDT" and s["status"] == "TRADING" and history.is_asset(s["symbol"]))
     newest = max(c[0] for _, c in tail.values())
+    # one that is halted today may have traded some hours before: its candle is asked for too, or it would appear later and change the past
+    symbols = {s["symbol"]: s["status"] == "TRADING" for s in info["symbols"] if s["quoteAsset"] == "USDT" and history.is_asset(s["symbol"])
+               and (s["status"] == "TRADING" or s["symbol"] in tail and tail[s["symbol"]][1][0] > newest - 30 * DAY)}
 
     def new(symbol):
         asset, last = tail.get(symbol, (history.base_of(symbol), None))
@@ -82,10 +86,12 @@ def fetch(data, until):
             if len(page) < 1000:
                 break
             t = out[-1][0] + DAY
+        if symbols[symbol] and (last or out) and (out[-1] if out else last)[0] < until - DAY:
+            raise OSError(f"{symbol} is trading and its last day is not there yet")  # nothing is written, the whole update is tried again later
         return extend(asset, last, out)
 
     with concurrent.futures.ThreadPoolExecutor(12) as pool:
-        for found in pool.map(new, symbols):
+        for found in pool.map(new, sorted(symbols)):
             for asset, part in found:
                 recent.setdefault(asset, []).extend(part)
     target = files(data)[2]
@@ -97,10 +103,16 @@ def fetch(data, until):
 
 
 def code(classpath):
-    """The laboratory the portfolios were frozen with."""
-    h = hashlib.sha256()
-    for f in sorted((pathlib.Path(classpath.split(":")[0]) / "io/lifeengine/cryptobot/trading/research").rglob("*.class")):
-        h.update(f.name.encode() + f.read_bytes())
+    """The laboratory the portfolios were frozen with: its classes and its libraries."""
+    h, files = hashlib.sha256(), []
+    for part in classpath.split(":"):
+        path = pathlib.Path(part)
+        files += sorted(path.parent.glob("*.jar")) if path.name == "*" else [path] if path.suffix == ".jar" else \
+            sorted((path / "io/lifeengine/cryptobot/trading/research").rglob("*.class"))
+    if not files:
+        raise agents.Refused("there is no laboratory in that classpath")
+    for f in files:
+        h.update(f.name.encode() + hashlib.sha256(f.read_bytes()).digest())
     return h.hexdigest()
 
 
@@ -161,8 +173,9 @@ def table(arena):
     for entry in [r for r in rows if r["kind"] == "ENTRY"]:
         days, lines = [r for r in rows if r["kind"] == "DAY" and r["entry"] == entry["hash"]], []
         if days:
+            states = next((d["state"] for d in reversed(days) if d["state"]), {})  # an update that died leaves days without it
             for h in entry["ideas"]:
-                m, state = measures([d["returns"][h] for d in days]), days[-1]["state"][h]
+                m, state = measures([d["returns"][h] for d in days]), states.get(h, {"exposure": 0, "costs": 0, "exits": 0})
                 lines.append({"strategy": entry["titles"][h], **m, "exposure": round(100 * state["exposure"]), "costs": round(state["costs"], 2),
                               "closed": state["exits"], "disqualified": m["drawdown"] > DROP})
             lines.sort(key=lambda r: -r["net"])

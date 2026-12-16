@@ -62,6 +62,23 @@ class AgentsTest(unittest.TestCase):
             agents.review(self.registry, "local")
         self.assertEqual([r["value"]["title"] for r in agents.queue(self.registry)], ["Trend over a quarter"])
 
+    def test_no_review_is_spent_on_the_base_or_on_what_was_judged_and_the_same_rule_is_not_judged_twice(self):
+        vote = json.dumps({"verdict": "TEST", "ruleMatchesReason": True, "mainObjection": "Costs may eat it.", "knownResult": ""})
+        with self.answers(json.dumps(idea())):
+            agents.propose(self.registry, "claude", 1)
+        with self.registry.alone():
+            base = self.registry.add(agent="base", kind="IDEA", status="OK", value=idea("The same rule", lookbackDays=95))
+        with self.answers(vote):  # a second call would fail here
+            agents.review(self.registry, "codex")
+        self.assertEqual(len(agents.queue(self.registry)), 1)
+        with self.registry.alone():
+            self.registry.add(agent="laboratory", kind="PLAN", status="OK", ideas=[base["hash"]])
+        self.assertEqual(agents.queue(self.registry), [])
+        with self.registry.alone():
+            self.registry.add(agent="laboratory", kind="PLAN", status="OK", ideas=[agents.ideas(self.registry)[0]["hash"]])
+        with self.answers():
+            agents.review(self.registry, "local")
+
     def test_the_reviewer_is_not_told_who_wrote_it(self):
         with self.answers(json.dumps(idea())):
             agents.propose(self.registry, "claude", 1)

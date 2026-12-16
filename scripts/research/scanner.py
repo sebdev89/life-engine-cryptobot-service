@@ -13,7 +13,7 @@ with money already waiting on both sides, who arrives before the rest.
   basis     hold the coin and short a dated future until it expires, per year
   making    quoted spread minus two maker fees. A ceiling: it ignores being filled just before the price moves against you
 """
-import argparse, calendar, concurrent.futures, gzip, http.client, json, pathlib, signal, sqlite3, sys, threading, time
+import argparse, calendar, concurrent.futures, fcntl, gzip, http.client, json, pathlib, signal, sqlite3, sys, threading, time
 
 CONFIG = json.loads((pathlib.Path(__file__).parent / "scanner.json").read_text())
 BRIDGES = ("BTC", "ETH", "BNB")
@@ -135,13 +135,15 @@ def carry(rate, hours, *round_trip_fees):
 
 class Store:
     def __init__(self, path):
+        self.lock = open(f"{path}.lock", "w")  # two scanners would close each other's opportunities
+        fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.db = sqlite3.connect(path, timeout=30)
         self.db.executescript("""
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS hourly(hour INTEGER, kind TEXT, route TEXT, size REAL, n INTEGER, total REAL, best REAL, positive INTEGER, gross REAL,
               PRIMARY KEY(hour, kind, route, size));
             CREATE TABLE IF NOT EXISTS opportunity(id INTEGER PRIMARY KEY, kind TEXT, route TEXT, size REAL, started REAL, seen REAL, ended REAL,
-              looks INTEGER, first REAL, best REAL, available REAL, latencyMs REAL, skewMs REAL, confirmed INTEGER);
+              looks INTEGER, first REAL, best REAL, available REAL, latencyMs REAL, skewMs REAL, confirmed INTEGER, bestConfirmed REAL);
             CREATE TABLE IF NOT EXISTS health(hour INTEGER, source TEXT, ok INTEGER, failed INTEGER, latencyMs REAL, PRIMARY KEY(hour, source));""")
         # open when the program died: nobody saw its end, so it lasted until the last look
         self.db.execute("UPDATE opportunity SET ended = seen WHERE ended IS NULL")
@@ -156,23 +158,25 @@ class Store:
         self.db.execute("""INSERT INTO health VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET ok=ok+excluded.ok, failed=failed+excluded.failed,
             latencyMs=latencyMs+excluded.latencyMs""", (int(time.time() // 3600), source, int(ok), int(not ok), latency))
 
-    def follow(self, kind, route, size, net, available=None, latency=None, skew=None, confirmed=False):
-        """Opens, stretches or closes the opportunity of this route. It lasted from the first look to the last one that saw it."""
+    def follow(self, kind, route, size, net, available=None, latency=None, skew=None, confirmed=None):
+        """Opens, stretches or closes the opportunity of this route. It lasted from the first look to the last one that saw it.
+        `confirmed` is the net that a second look gave; what counts is the worse of the two."""
+        sure = min(net, confirmed) if net is not None and confirmed is not None and min(net, confirmed) > 0 else None
         now = time.time()
         row = self.db.execute("SELECT id FROM opportunity WHERE kind=? AND route=? AND size=? AND ended IS NULL", (kind, route, size)).fetchone()
         if row and net is not None and net > 0:
-            self.db.execute("UPDATE opportunity SET seen=?, looks=looks+1, best=max(best,?), confirmed=max(confirmed,?) WHERE id=?",
-                            (now, net, int(confirmed), row[0]))
+            self.db.execute("UPDATE opportunity SET seen=?, looks=looks+1, best=max(best,?), confirmed=max(confirmed,?), bestConfirmed=max(coalesce(bestConfirmed,?),?) WHERE id=?",
+                            (now, net, int(sure is not None), sure, sure or 0, row[0]))
         elif row:
             self.db.execute("UPDATE opportunity SET ended=seen WHERE id=?", row)
         elif net is not None and net > 0:
-            self.db.execute("""INSERT INTO opportunity(kind,route,size,started,seen,looks,first,best,available,latencyMs,skewMs,confirmed)
-                VALUES(?,?,?,?,?,1,?,?,?,?,?,?)""", (kind, route, size, now, now, net, net, available, latency, skew, int(confirmed)))
+            self.db.execute("""INSERT INTO opportunity(kind,route,size,started,seen,looks,first,best,available,latencyMs,skewMs,confirmed,bestConfirmed)
+                VALUES(?,?,?,?,?,1,?,?,?,?,?,?,?)""", (kind, route, size, now, now, net, net, available, latency, skew, int(sure is not None), sure))
 
 
 class Scanner:
     def __init__(self, store, pool):
-        self.store, self.pool, self.stop, self.hours, self.absent = store, pool, threading.Event(), {}, set()
+        self.store, self.pool, self.stop, self.absent = store, pool, threading.Event(), set()
         self.feeds = {name: Feed(host) for name, (host, _, _) in BOOKS.items()}
         self.futures = {"binance": Feed("fapi.binance.com"), "okx": Feed("www.okx.com"), "bybit": Feed("api.bybit.com")}
 
@@ -197,27 +201,41 @@ class Scanner:
                 self.store.health(e, False)
         return books
 
+    def close_unseen(self, kind, start, seen):
+        """An exchange that stopped answering is not an opportunity that went on."""
+        for route, size in self.store.db.execute("SELECT route, size FROM opportunity WHERE kind=? AND ended IS NULL", (kind,)).fetchall():
+            if route.startswith(start) and (route, size) not in seen:
+                self.store.follow(kind, route, size, None)
+
+    @staticmethod
+    def skew(*books):
+        return 1000 * (max(b["ended"] for b in books) - min(b["started"] for b in books))
+
     def look_across(self, coin):
         fees, sizes = CONFIG["spot"], CONFIG["sizesUsd"]
         books = self.read(coin, BOOKS)
         for e, b in books.items():
             spread = 1e4 * (b["asks"][0][0] / b["bids"][0][0] - 1)
             self.store.sample("making", f"{coin} {e}", 0, spread - 200 * fees[e]["maker"], spread)
-        found, again = cross(books, fees, sizes), {}
+        found, again, second, seen = cross(books, fees, sizes), {}, {}, set()
         winners = {e for (a, b, _), (net, _) in found.items() if net > 0 for e in (a, b)}
         if winners:  # a second look at once: two books read at different moments invent differences
-            again = cross(self.read(coin, winners), fees, sizes)
+            second = self.read(coin, winners)
+            again = cross(second, fees, sizes)
         for (a, b, size), (net, gross) in found.items():
             x, y, route = books[a], books[b], f"{coin} {a}>{b}"
-            skew = 1000 * (max(x["ended"], y["ended"]) - min(x["started"], y["started"]))
+            skew = self.skew(x, y)
             if skew <= CONFIG["maxSkewMs"]:
+                sure = (a, b, size) in again and self.skew(second[a], second[b]) <= CONFIG["maxSkewMs"]
+                seen.add((route, size))
                 self.store.sample("cross", route, size, net, gross)
                 self.store.follow("cross", route, size, net, min(sum(p * q for p, q in x["asks"]), sum(p * q for p, q in y["bids"])),
-                                  1000 * max(x["ended"] - x["started"], y["ended"] - y["started"]), skew, again.get((a, b, size), (0, 0))[0] > 0)
+                                  1000 * max(x["ended"] - x["started"], y["ended"] - y["started"]), skew, again[a, b, size][0] if sure else None)
+        self.close_unseen("cross", coin + " ", seen)
 
     def look_around(self):
         feed, fee, found = self.feeds["binance"], CONFIG["spot"]["binance"]["taker"], set()
-        data, started, ended = feed.get("/api/v3/ticker/bookTicker")
+        data, started, _ = feed.get("/api/v3/ticker/bookTicker")
         best = {x["symbol"]: tuple(float(x[k]) for k in ("bidPrice", "bidQty", "askPrice", "askQty")) for x in data}
         routes = triangles(best, fee)
         for bridge in BRIDGES:  # hundreds of routes every half minute: only the best through each bridge is kept, and whatever wins
@@ -228,28 +246,29 @@ class Scanner:
             _, first, second, _ = route.split(">")
             books = {}
             for s in (first + "USDT", second + "USDT", first + second if first + second in best else second + first):
-                x = feed.get(f"/api/v3/depth?symbol={s}&limit=50")[0]
-                books[s] = {side: [(float(r[0]), float(r[1])) for r in x[side]] for side in ("bids", "asks")}
+                x, begun, done = feed.get(f"/api/v3/depth?symbol={s}&limit=50")
+                books[s] = {**{side: [(float(r[0]), float(r[1])) for r in x[side]] for side in ("bids", "asks")}, "started": begun, "ended": done}
+            skew = self.skew(*books.values())
+            if skew > CONFIG["maxSkewMs"]:
+                continue
             for size in CONFIG["sizesUsd"]:
                 real = walk_triangle(route, books, fee, size)
                 if real is not None:
                     self.store.sample("triangle", route, size, real, net)
-                    self.store.follow("triangle", route, size, real, usd, 1000 * (time.time() - started), 1000 * (ended - started), real > 0)
+                    self.store.follow("triangle", route, size, real, usd, 1000 * (time.time() - started), skew, real)
                     found.add((route, size))
-        for route, size in self.store.db.execute("SELECT route, size FROM opportunity WHERE kind='triangle' AND ended IS NULL").fetchall():
-            if (route, size) not in found:
-                self.store.follow("triangle", route, size, None)
+        self.close_unseen("triangle", "", found)
 
     def rates(self):
         """{(exchange, coin): (funding rate, hours it covers)}, and the dated futures on the way."""
         rates, coins, taker = {}, CONFIG["coins"], CONFIG["spot"]["binance"]["taker"]
 
         def binance(feed):
-            self.hours = self.hours or {x["symbol"]: x["fundingIntervalHours"] for x in feed.get("/fapi/v1/fundingInfo")[0]}
+            hours = {x["symbol"]: x["fundingIntervalHours"] for x in feed.get("/fapi/v1/fundingInfo")[0]}  # they change it
             for x in feed.get("/fapi/v1/premiumIndex")[0]:
                 coin, _, expiry = x["symbol"].partition("USDT")
                 if coin in coins and not expiry:
-                    rates["binance", coin] = float(x["lastFundingRate"]), self.hours.get(x["symbol"], 8)
+                    rates["binance", coin] = float(x["lastFundingRate"]), hours.get(x["symbol"], 8)
                 elif coin in coins and expiry.startswith("_"):
                     days = (calendar.timegm(time.strptime("20" + expiry[1:] + "08", "%Y%m%d%H")) - time.time()) / 86_400
                     gross = 1e4 * (float(x["markPrice"]) / float(x["indexPrice"]) - 1)
@@ -311,7 +330,7 @@ def report(db, hours):
             round(max(best),1), (SELECT route FROM hourly h WHERE h.kind=o.kind AND h.hour>=? ORDER BY best DESC LIMIT 1) FROM hourly o WHERE hour>=? GROUP BY kind""", hour, hour),
         "opportunities": rows(("kind", "sizeUsd", "count", "confirmed", "averageBestBps", "averageSeconds", "longestSeconds", "confirmedUsd"),
                               """SELECT kind, size, count(*), sum(confirmed), round(avg(best),2), round(avg(seen-started),1), round(max(seen-started)),
-            round(sum(confirmed*best*size)/1e4,2) FROM opportunity WHERE started>=? GROUP BY kind, size""", since),
+            round(total(bestConfirmed*size)/1e4,2) FROM opportunity WHERE started>=? GROUP BY kind, size""", since),
         "carry": rows(("route", "averageNet30dBps", "looks"), """SELECT route, round(sum(total)/sum(n),1), sum(n) FROM hourly WHERE kind='carry' AND hour>=?
             GROUP BY route ORDER BY 2 DESC LIMIT 5""", hour),
         "sources": rows(("source", "ok", "failed", "averageMs"), """SELECT source, sum(ok), sum(failed), round(sum(latencyMs)/max(1,sum(ok))) FROM health

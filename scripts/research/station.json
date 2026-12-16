@@ -1,0 +1,16 @@
+{
+ "propose": {
+  "local": {"everyHours": 4, "count": 3},
+  "claude": {"everyHours": 24, "count": 1},
+  "codex": {"everyHours": 24, "count": 1}
+ },
+ "review": {"claude": {"everyHours": 24}, "codex": {"everyHours": 24}},
+ "dailyCalls": {"local": 60, "claude": 6, "codex": 6},
+ "maxWaitingIdeas": 20,
+ "attempts": 3,
+ "retryMinutes": 30,
+ "localMinutes": 30,
+ "jobMinutes": 60,
+ "vramMb": 5000,
+ "scanner": true
+}

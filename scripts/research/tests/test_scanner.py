@@ -1,4 +1,4 @@
-import importlib.util, pathlib, sqlite3, tempfile, unittest
+import importlib.util, pathlib, tempfile, time, unittest
 from unittest import mock
 
 spec = importlib.util.spec_from_file_location("scanner", pathlib.Path(__file__).parent.parent / "scanner.py")
@@ -47,13 +47,26 @@ class ScannerTest(unittest.TestCase):
         store = self.store()
         for now, net in ((100, 5), (115, 8), (130, -1), (145, 3)):
             with mock.patch.object(s.time, "time", lambda now=now: now):
-                store.follow("cross", "r", 50, net, confirmed=net == 8)
-        rows = store.db.execute("SELECT started, seen, ended, looks, best, confirmed FROM opportunity").fetchall()
-        self.assertEqual(rows, [(100, 115, 115, 2, 8, 1), (145, 145, None, 1, 3, 0)])
+                store.follow("cross", "r", 50, net, confirmed=2 if net == 8 else None)
+        rows = store.db.execute("SELECT started, seen, ended, looks, best, confirmed, bestConfirmed FROM opportunity").fetchall()
+        self.assertEqual(rows, [(100, 115, 115, 2, 8, 1, 2), (145, 145, None, 1, 3, 0, None)])
+        self.assertEqual(s.report(store.db, time.time() / 3600)["opportunities"][0]["confirmedUsd"], 0.01)
         store.db.commit()
+        with self.assertRaises(OSError):
+            s.Store(self.path)  # only one scanner writes
+        store.lock.close()
         again = s.Store(self.path)  # the program died and came back
         self.addCleanup(again.db.close)
         self.assertEqual(again.db.execute("SELECT count(*) FROM opportunity WHERE ended IS NULL").fetchone(), (0,))
+
+    def test_an_exchange_that_stops_answering_ends_the_opportunity(self):
+        scanner = s.Scanner(self.store(), None)
+        now = time.time()
+        book = lambda bid, ask: {"bids": [(bid, 1e6)], "asks": [(ask, 1e6)], "started": now, "ended": now}
+        for books in ({"binance": book(99, 100), "okx": book(105, 106)}, {"binance": book(99, 100)}):
+            with mock.patch.object(scanner, "read", lambda *_: books):
+                scanner.look_across("BTC")
+        self.assertEqual(scanner.store.db.execute("SELECT count(*), sum(confirmed), sum(ended IS NULL) FROM opportunity").fetchone(), (3, 3, 0))
 
     def test_only_a_pair_that_is_not_listed_is_given_up(self):
         scanner = s.Scanner(self.store(), None)
