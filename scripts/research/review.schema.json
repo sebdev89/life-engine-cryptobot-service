@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "ruleMatchesReason", "mainObjection", "knownResult"],
+  "properties": {
+    "verdict": {"type": "string", "enum": ["TEST", "DISCARD"]},
+    "ruleMatchesReason": {"type": "boolean"},
+    "mainObjection": {"type": "string", "minLength": 10, "maxLength": 500},
+    "knownResult": {"type": "string", "maxLength": 300}
+  }
+}
