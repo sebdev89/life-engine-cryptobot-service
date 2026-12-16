@@ -66,6 +66,8 @@ jobs:
         run: scripts/demo/tests/test-run.sh
       - name: Paper report script (scripts/paper/tests/test-paper-report.sh)
         run: scripts/paper/tests/test-paper-report.sh
+      - name: Research scripts (scripts/research/tests)
+        run: python3 -m unittest discover -s scripts/research/tests
       - name: Proof of Value collector (scripts/pov/tests/test-pov-collector.sh)
         run: scripts/pov/tests/test-pov-collector.sh
 
