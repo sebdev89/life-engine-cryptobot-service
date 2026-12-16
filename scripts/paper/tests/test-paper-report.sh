@@ -51,6 +51,23 @@ rm -f "${TMP}/posted"
 check "after 2026-11-24 it does not comment" 0 env PAPER_REPORT_NOW=2026-11-25T09:13:00Z JIRA_CLI="${TMP}/jira" FAKE_JIRA_OUT="${TMP}/posted" "$SCRIPT"
 [[ ! -e "${TMP}/posted" ]] && ok "nothing posted after the window" || bad "posted after the window"
 
+echo "a window bigger than one environment variable, complete and with a hole"
+mkdir -p "${TMP}/big"; cp "${HERE}/fixtures/gap.psv" "${TMP}/big/"
+python3 - "${TMP}/big" <<'EOF'
+import sys
+from datetime import datetime, timedelta, timezone
+t0, n = datetime(2026, 10, 20, 16, tzinfo=timezone.utc), 4000
+f = lambda t: t.strftime("%Y-%m-%d %H:%M:%S+00")
+open(sys.argv[1] + "/ticks.psv", "w").writelines(f"hold-sol|{f(t0 + timedelta(hours=i))}|1000.000000\n" for i in range(n))
+open(sys.argv[1] + "/portfolios.psv", "w").write(f"hold-sol|hold-sol||1000.000000|{n}|0|0.000000|{f(t0)}|{f(t0 + timedelta(hours=n - 1))}\n")
+EOF
+check "4000 candles" 0 env PAPER_REPORT_FIXTURES="${TMP}/big" PAPER_REPORT_NOW=2027-04-05T08:00:00Z "$SCRIPT" --dry-run
+has "hold-sol | 1000.00"
+printf '%s' "$OUT" | grep -q 'faltantes' && bad "complete window reported with holes" || ok "a complete window has no missing candles"
+sed -i 's/|4000|/|3655|/' "${TMP}/big/portfolios.psv"
+check "345 candles missing" 0 env PAPER_REPORT_FIXTURES="${TMP}/big" PAPER_REPORT_NOW=2027-04-05T08:00:00Z "$SCRIPT" --dry-run
+has "velas faltantes en la ventana: hold-sol 345"
+
 echo "no portfolios yet"
 mkdir -p "${TMP}/empty"; : > "${TMP}/empty/portfolios.psv"; : > "${TMP}/empty/ticks.psv"; echo '0|0||' > "${TMP}/empty/gap.psv"
 check "empty tables" 0 env PAPER_REPORT_FIXTURES="${TMP}/empty" PAPER_REPORT_NOW=2026-10-21T18:05:00Z "$SCRIPT" --dry-run

@@ -7,6 +7,7 @@ import io.lifeengine.cryptobot.api.MarketReviewDtos.MarketReviewResponse;
 import io.lifeengine.cryptobot.api.MarketReviewDtos.MarketSignalResponse;
 import io.lifeengine.cryptobot.api.MarketReviewDtos.RelatedRuntimeRunResponse;
 import io.lifeengine.cryptobot.domain.InvalidSymbolException;
+import io.lifeengine.cryptobot.domain.MarketIndicators;
 import io.lifeengine.cryptobot.domain.MarketReviewRun;
 import io.lifeengine.cryptobot.domain.MarketSignal;
 import io.lifeengine.cryptobot.domain.MarketSnapshot;
@@ -33,7 +34,7 @@ import reactor.core.scheduler.Schedulers;
  * <ol>
  *   <li>Validate + normalize the symbol.
  *   <li>Compute the inline snapshot via the active {@link MarketSnapshotProvider}.
- *   <li>Compute a deterministic signal (in-process; no LLM, no exchange).
+ *   <li>Compute a deterministic signal from the 24 h change (in-process; no LLM) and attach real indicators.
  *   <li>Build the runtime input JSON (matches {@code cryptobot.market-review-input.v1}).
  *   <li>POST {@code /api/runtime/runs} on life-engine-runtime, propagating the caller's JWT.
  *   <li>Return the synchronous review + the linked runtime run id.
@@ -49,6 +50,7 @@ public class MarketReviewService {
     private final RuntimeClient runtimeClient;
     private final MarketReviewRunService marketReviewRunService;
     private final ObjectMapper objectMapper;
+    private final MarketIndicatorsService indicators;
     private final CryptobotMetrics metrics;
     private final Clock clock;
 
@@ -57,8 +59,9 @@ public class MarketReviewService {
             MarketSnapshotProvider snapshotProvider,
             RuntimeClient runtimeClient,
             MarketReviewRunService marketReviewRunService,
-            ObjectMapper objectMapper) {
-        this(snapshotProvider, runtimeClient, marketReviewRunService, objectMapper, CryptobotMetrics.noop());
+            ObjectMapper objectMapper,
+            MarketIndicatorsService indicators) {
+        this(snapshotProvider, runtimeClient, marketReviewRunService, objectMapper, indicators, CryptobotMetrics.noop());
     }
 
     @Autowired
@@ -67,11 +70,13 @@ public class MarketReviewService {
             RuntimeClient runtimeClient,
             MarketReviewRunService marketReviewRunService,
             ObjectMapper objectMapper,
+            MarketIndicatorsService indicators,
             CryptobotMetrics metrics) {
         this.snapshotProvider = snapshotProvider;
         this.runtimeClient = runtimeClient;
         this.marketReviewRunService = marketReviewRunService;
         this.objectMapper = objectMapper;
+        this.indicators = indicators;
         this.metrics = metrics;
         this.clock = Clock.systemUTC();
     }
@@ -107,14 +112,19 @@ public class MarketReviewService {
                                                                         correlationId,
                                                                         bearerToken,
                                                                         requestedBy)
-                                                                .map(
+                                                                .flatMap(
                                                                         savedRunId ->
-                                                                                assemble(
-                                                                                        snapshot,
-                                                                                        marketReviewId,
-                                                                                        correlationId,
-                                                                                        runtimeResponse,
-                                                                                        savedRunId))));
+                                                                                indicators
+                                                                                        .forSnapshot(snapshot)
+                                                                                        .map(
+                                                                                                ind ->
+                                                                                                        assemble(
+                                                                                                                snapshot,
+                                                                                                                ind,
+                                                                                                                marketReviewId,
+                                                                                                                correlationId,
+                                                                                                                runtimeResponse,
+                                                                                                                savedRunId)))));
     }
 
     private Mono<UUID> persistAndReconcile(
@@ -200,11 +210,12 @@ public class MarketReviewService {
 
     private MarketReviewResponse assemble(
             MarketSnapshot snapshot,
+            MarketIndicators ind,
             String marketReviewId,
             String correlationId,
             RuntimeStartRunResponse runtimeResponse,
             UUID marketReviewRunId) {
-        MarketSignal signal = computeSignal(snapshot);
+        MarketSignal signal = computeSignal(snapshot, ind);
 
         RelatedRuntimeRunResponse related =
                 new RelatedRuntimeRunResponse(
@@ -219,40 +230,36 @@ public class MarketReviewService {
                 snapshot.symbol(),
                 snapshot,
                 new MarketSignalResponse(
-                        signal.signal(), signal.strength(), signal.reason(), signal.indicators()),
+                        signal.signal(), signal.strength(), signal.reason(), signal.indicators(),
+                        ind.source(), ind.timeframe(), ind.asOf(), ind.unavailableReason()),
                 related,
                 Instant.now(clock),
                 marketReviewRunId);
     }
 
     /**
-     * Same decision tree as the runtime's {@code SignalEngineTool} so the synchronous response and
-     * the SSE-driven workflow agree. Pure function; no I/O.
+     * The signal follows the 24 h change only. The indicators are context computed from real candles by
+     * {@link MarketIndicatorsService}; they do not decide it. Pure function; no I/O.
      */
-    static MarketSignal computeSignal(MarketSnapshot snapshot) {
+    static MarketSignal computeSignal(MarketSnapshot snapshot, MarketIndicators indicators) {
         double drift = snapshot.priceChangePct24h();
-        double rsi14 = Math.max(5.0, Math.min(95.0, 50.0 + drift * 5.0));
         String dir;
         String strength;
         String reason;
         if (drift >= 1.5) {
             dir = "BUY";
             strength = drift >= 3.0 ? "STRONG" : "MEDIUM";
-            reason = "Positive 24h drift with rsi14=" + round(rsi14, 1);
+            reason = "Positive 24h drift of " + round(drift, 2) + "%";
         } else if (drift <= -1.5) {
             dir = "SELL";
             strength = drift <= -3.0 ? "STRONG" : "MEDIUM";
-            reason = "Negative 24h drift with rsi14=" + round(rsi14, 1);
+            reason = "Negative 24h drift of " + round(drift, 2) + "%";
         } else {
             dir = "HOLD";
             strength = "WEAK";
             reason = "Range-bound 24h movement (|drift|<1.5%)";
         }
-        Map<String, Double> indicators = new LinkedHashMap<>();
-        indicators.put("rsi14", round(rsi14, 2));
-        indicators.put("ema9", round(snapshot.price() * 0.99, 4));
-        indicators.put("ema21", round(snapshot.price() * 0.97, 4));
-        return new MarketSignal(dir, strength, reason, indicators);
+        return new MarketSignal(dir, strength, reason, indicators.values());
     }
 
     private static double round(double v, int digits) {

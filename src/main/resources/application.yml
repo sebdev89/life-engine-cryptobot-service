@@ -143,6 +143,7 @@ cryptobot:
     enabled: ${CRYPTOBOT_PAPER_ENABLED:false}
     interval: ${CRYPTOBOT_PAPER_INTERVAL:5m}
     granularity: ${CRYPTOBOT_PAPER_GRANULARITY:1h}
+    # candles per catch-up pass; a longer outage is caught up in several passes, never skipped (CRYPTO-21)
     max-catch-up-bars: ${CRYPTOBOT_PAPER_MAX_CATCH_UP_BARS:168}
     initial-usd: ${CRYPTOBOT_PAPER_INITIAL_USD:1000}
     fee-bps: ${CRYPTOBOT_PAPER_FEE_BPS:30}

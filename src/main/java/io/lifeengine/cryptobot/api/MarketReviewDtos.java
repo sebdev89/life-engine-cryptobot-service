@@ -36,8 +36,16 @@ public final class MarketReviewDtos {
         }
     }
 
+    /** {@code indicators} is empty, with {@code indicatorsUnavailableReason}, when they could not be computed from real candles. */
     public record MarketSignalResponse(
-            String signal, String strength, String reason, Map<String, Double> indicators) {
+            String signal,
+            String strength,
+            String reason,
+            Map<String, Double> indicators,
+            String indicatorsSource,
+            String indicatorsTimeframe,
+            Instant indicatorsAsOf,
+            String indicatorsUnavailableReason) {
 
         public MarketSignalResponse {
             indicators = indicators == null ? Map.of() : Map.copyOf(indicators);

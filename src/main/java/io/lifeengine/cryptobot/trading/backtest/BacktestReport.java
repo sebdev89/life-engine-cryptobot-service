@@ -18,9 +18,14 @@ public record BacktestReport(
         FeeModel fees) {
 
     public static BacktestReport of(List<PriceBar> bars, BacktestStrategy strategy, BigDecimal initialUsd, FeeModel fees) {
-        BacktestResult s = Backtester.run(bars, strategy, initialUsd, fees);
-        BacktestResult sol = Backtester.run(bars, Strategies.holdSol(), initialUsd, fees);
-        BacktestResult usdc = Backtester.run(bars, Strategies.holdUsdc(), initialUsd, fees);
+        return of(bars, 0, strategy, initialUsd, fees);
+    }
+
+    /** Same, with the bars before {@code start} as history only; the benchmarks are measured over the same traded bars. */
+    public static BacktestReport of(List<PriceBar> bars, int start, BacktestStrategy strategy, BigDecimal initialUsd, FeeModel fees) {
+        BacktestResult s = Backtester.run(bars, start, strategy, initialUsd, fees);
+        BacktestResult sol = Backtester.run(bars, start, Strategies.holdSol(), initialUsd, fees);
+        BacktestResult usdc = Backtester.run(bars, start, Strategies.holdUsdc(), initialUsd, fees);
         boolean beatsSol = s.finalUsd().compareTo(sol.finalUsd()) > 0;
         boolean beatsUsdc = s.finalUsd().compareTo(usdc.finalUsd()) > 0;
         return new BacktestReport(s, sol, usdc, beatsSol, beatsUsdc, beatsSol && beatsUsdc, fees);

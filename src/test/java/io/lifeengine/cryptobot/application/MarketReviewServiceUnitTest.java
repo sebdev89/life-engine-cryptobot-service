@@ -111,7 +111,12 @@ class MarketReviewServiceUnitTest {
                 .thenReturn(Flux.empty());
         MarketReviewRunService runService = new MarketReviewRunService(repo, runtimeClient, json);
 
-        MarketReviewService service = new MarketReviewService(snapshotProvider, runtimeClient, runService, json);
+        MarketReviewService service = new MarketReviewService(snapshotProvider, runtimeClient, runService, json, new MarketIndicatorsService(null) {
+                    @Override
+                    public Mono<io.lifeengine.cryptobot.domain.MarketIndicators> forSnapshot(MarketSnapshot snapshot) {
+                        return Mono.just(io.lifeengine.cryptobot.domain.MarketIndicators.unavailable("no candles in this test"));
+                    }
+                });
 
         MarketReviewResponse response =
                 service.execute(new MarketReviewRequest("btcusdt", null), "tok-123").block();
@@ -125,6 +130,10 @@ class MarketReviewServiceUnitTest {
         // Drift of +2.5 maps to BUY/MEDIUM in MarketReviewService.computeSignal.
         Assertions.assertThat(response.signal().signal()).isEqualTo("BUY");
         Assertions.assertThat(response.signal().strength()).isEqualTo("MEDIUM");
+        // CRYPTO-22: no candles, no numbers — never a made-up RSI or EMA
+        Assertions.assertThat(response.signal().indicators()).isEmpty();
+        Assertions.assertThat(response.signal().indicatorsUnavailableReason()).isEqualTo("no candles in this test");
+        Assertions.assertThat(response.signal().reason()).doesNotContain("rsi");
     }
 
     @Test

@@ -69,6 +69,7 @@ public final class Strategies {
         return switch (s) {
             case BandRebalance b -> "targetSolWeight=" + b.targetSolWeight().stripTrailingZeros().toPlainString() + ";bandBps=" + b.bandBps();
             case Dca d -> "dcaAmountUsd=" + d.amountUsd().stripTrailingZeros().toPlainString() + ";dcaEveryBars=" + d.everyBars();
+            case SignalStrategy x -> x.params();
             default -> "";
         };
     }
