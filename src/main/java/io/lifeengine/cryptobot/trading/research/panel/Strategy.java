@@ -2,7 +2,7 @@ package io.lifeengine.cryptobot.trading.research.panel;
 
 import java.util.List;
 
-/** Something that chooses weights at a close: a {@link Rule} or a {@link Blend} of them. */
+/** Something that chooses weights at a close. */
 interface Strategy {
 
     int top();
@@ -13,6 +13,11 @@ interface Strategy {
     int parts();
 
     void target(Market m, int t, boolean[][] on, double[] weights);
+
+    /** What runs: itself, unless it has to remember more than {@code on}. Each run asks for its own. */
+    default Strategy fresh() {
+        return this;
+    }
 
     /** Itself first, then its neighbours. */
     List<Strategy> family();

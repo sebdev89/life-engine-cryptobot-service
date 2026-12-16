@@ -320,6 +320,43 @@ class Scanner:
             self.stop.wait(max(0.2, min(due.values()) - time.time()))
 
 
+def payers(db, since, liquidation=None):
+    """Funding as a position somebody could have held, one line per coin. The rate barely moves between two looks, so a look is not an
+    opportunity: an episode is a run of hours in which a month at that rate pays its costs (a gap of up to two hours does not end it).
+    Percentages are of all the money tied up: the coin, or the other future, plus a collateral as large as the position.
+
+      yearly  if the rate stayed like that: 30 days kept at a time, each paying its way in and out, less what liquidations cost in the past
+      real    what it would have collected in those hours, less one way in and out. It is negative until the costs are paid back
+    `liquidation` is {coin: percent a year}; a coin that is not there has no estimate and says so."""
+    liquidation, best = liquidation or {}, {}
+    spot, perpetual = CONFIG["spot"], CONFIG["perpetual"]
+    routes = {}
+    for hour, route, n, total in db.execute("SELECT hour, route, n, total FROM hourly WHERE kind='carry' AND hour>=? ORDER BY hour", (int(since // 3600),)):
+        routes.setdefault(route, []).append((hour, total / n))
+    for route, hours in routes.items():
+        coin, *rest = route.replace(",", "").split()
+        cost = 200 * (spot[rest[0]]["taker"] + perpetual[rest[0]]["taker"] if len(rest) == 1 else perpetual[rest[1]]["taker"] + perpetual[rest[3]]["taker"])
+        episodes = []
+        for hour, net in hours:
+            if net > 0 and episodes and hour - episodes[-1][-1][0] <= 3:
+                episodes[-1].append((hour, net))
+            elif net > 0:
+                episodes.append([(hour, net)])
+        for e in episodes:
+            average = sum(net for _, net in e) / len(e)
+            line = {"coin": coin, "route": route, "hours": len(e), "open": e[-1][0] >= hours[-1][0], "yearly": average * 365 / CARRY_DAYS / 2 / 100 - liquidation.get(coin, 0),
+                    "real": (sum(net + cost for _, net in e) / (24 * CARRY_DAYS) - cost) / 2 / 100, "liquidationKnown": coin in liquidation}
+            best.setdefault(coin, []).append(line)
+    # several exchanges paying for the same coin at the same time are one thing seen several times
+    return [{**max(lines, key=lambda x: (x["open"], x["yearly"])), "routes": len({x["route"] for x in lines})} for _, lines in sorted(best.items())]
+
+
+def coverage(db):
+    """Hours with prices since the first one, and how many there should be."""
+    first, n, last = db.execute("SELECT min(hour), count(DISTINCT hour), max(hour) FROM hourly").fetchone()
+    return {"measured": n, "elapsed": last - first + 1 if n else 0, "first": first and first * 3600}
+
+
 def report(db, hours):
     since = time.time() - hours * 3600
     rows = lambda names, sql, *values: [dict(zip(names, r)) for r in db.execute(sql, values)]

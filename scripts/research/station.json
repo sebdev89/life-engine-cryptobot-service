@@ -6,11 +6,12 @@
  },
  "review": {"claude": {"everyHours": 24}, "codex": {"everyHours": 24}},
  "dailyCalls": {"local": 60, "claude": 6, "codex": 6},
- "maxWaitingIdeas": 20,
+ "maxWaitingIdeas": 60,
  "attempts": 3,
  "retryMinutes": 30,
  "localMinutes": 30,
  "jobMinutes": 60,
  "vramMb": 5000,
+ "foreignGpuPercent": 40,
  "scanner": true
 }

@@ -52,3 +52,22 @@ least 0.0001. If the weights add more than 1 they are divided by their sum. The 
 
 **Blend.** `{"parts": [rule, rule, ...]}`: every rule decides every day with its own memory, and the target weight of an asset is the
 plain mean of the weights the rules give it. Orders, costs and fills are those of one portfolio.
+
+**Preserve.** `{"preserve": {"volatility": V, "filterDays": F}, ...}` around any of the above. The strategy inside keeps its own rhythm (`rebalanceDays`,
+counted from `start`) and what it wanted on its last decision is remembered as `w`. Orders are set every day, with weights `s * w`: `s = 0` if `F > 0`
+and the first asset of the universe of day `t` is not alive, has less than `F` days of history or closes at or under the mean of its last `F` closes;
+otherwise `s = min(1, V / v)`, with `v` = 100 · √365 · population deviation of `sum(w(a) · r(a, i))` over the days `i = t-29..t` (an asset
+without a candle on both sides of a day counts 0 that day).
+
+**Models.** `{"model": {...}}`; see `Learned` (ranking of seven features; plain average, ridge or boosted trees; fitted each quarter with results already
+known; weekly decisions) and `Experts` (money moves between rules and cash by their discounted net results). The reference engine does not reproduce them:
+they are covered by tests on planted patterns and by the look-ahead check.
+
+## Criteria of campaign 3 (`criteria-3`)
+
+The nine of `criteria-2`, unchanged, and besides: never falls more than 20 %, volatility of 15 % a year at most, at least half a point of yearly return
+for each point of the worst fall and, for a model, t ≥ 1.645 for what it adds to its simple twin.
+
+**Reading a p-value.** It is the chance of seeing, *if no strategy had any edge*, a best result at least this good after all the attempts made. It is not the
+chance that the strategy is luck, nor one minus the chance that it works. A high one means that the data does not tell the result from luck; it does
+not prove that there is no edge.

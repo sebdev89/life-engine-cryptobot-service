@@ -27,7 +27,8 @@ final class PanelBacktest {
 
     private PanelBacktest() {}
 
-    static Result run(Market m, Strategy rule, int start, int end, double capital, double costFactor) {
+    static Result run(Market m, Strategy strategy, int start, int end, double capital, double costFactor) {
+        Strategy rule = strategy.fresh();
         int assets = m.assets.length;
         double[] units = new double[assets];
         double[] weights = new double[assets];

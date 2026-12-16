@@ -330,6 +330,26 @@ def decide_blend(assets, universe, day, parts, previous):
     return active, weights
 
 
+def preserved_share(assets, universe, day, preserve, wanted):
+    """Share of the wanted weights that the limits on risk allow."""
+    length = preserve['filterDays']
+    if length > 0:
+        leader = assets[universe[0]] if universe else None
+        if (leader is None or not leader.alive(day) or leader.first > day - length or
+                leader.close(day) <= leader.mean(day, length)):
+            return 0.0
+    series = []
+    for i in range(day - 29, day + 1):
+        total = 0.0
+        for name, weight in wanted.items():
+            asset = assets[name]
+            if asset.first < i <= asset.last:
+                total += weight * asset.returns[i - asset.first]
+        series.append(total)
+    yearly = 100.0 * math.sqrt(365.0) * deviation(series)
+    return min(1.0, preserve['volatility'] / yearly) if yearly else 1.0
+
+
 def trade(assets, day, cash, units, weights, equity_open):
     execution_day = day + 1
     sells = []
@@ -394,6 +414,7 @@ def execute(assets, universes, start, end, rule, output):
         active = set()
         interval = rule['rebalanceDays']
 
+    preserve = rule.get('preserve')
     for day in range(start, end):
         decision = (day - start) % interval == 0
         if decision:
@@ -401,6 +422,13 @@ def execute(assets, universes, start, end, rule, output):
                 active, weights = decide_blend(assets, universes[day], day, parts, active)
             else:
                 active, weights = decide(assets, universes[day], day, rule, active)
+
+        if preserve is not None:
+            if decision:
+                wanted = weights
+            share = preserved_share(assets, universes[day], day, preserve, wanted)
+            weights = {name: share * weight for name, weight in wanted.items() if share > 0.0}
+            decision = True
 
         following = day + 1
         for name in sorted(units):

@@ -3,6 +3,7 @@
 
   campaign.py run     --registry DIR --data DIR --classpath CP [--max 20]   one campaign with what waits in the queue
   campaign.py confirm --registry DIR --data DIR --classpath CP              finalists against the reserved days, once each
+  campaign.py same    --registry DIR --data DIR --classpath CP              discards waiting ideas that hold what another one already holds
   campaign.py report  --registry DIR                                        how each research agent is doing
 
 The plan (hypotheses, numbers, criteria, data) is written to the registry before anything runs. Every hypothesis that was ever
@@ -16,11 +17,27 @@ agents = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agents)
 MAIN = "io.lifeengine.cryptobot.trading.research.panel.PanelLab"
 BUDGET = 20
-CRITERIA = "criteria-2"
+CRITERIA = "criteria-3"
+PRESERVE = {"volatility": 10, "filterDays": 200}  # around every idea of an agent since campaign 3; the base brings its own or none
+SAME = 0.7  # half of what a rule shares with itself with its days moved a fifth is above 0.8, and 72 % above this; of 406 pairs of ideas, 3
 
 
-def core(idea):
-    return {"parts": idea["parts"]} if "parts" in idea else {k: idea[k] for k in ("signal", "universeTop", "sizing", "rebalanceDays")}
+def core(idea, preserve=None):
+    """What the laboratory runs. `preserve` are the limits the plan puts around the ideas of the agents."""
+    out = {k: idea[k] for k in ("preserve", "model", "parts") if k in idea}
+    if not {"model", "parts"} & set(out):
+        out.update({k: idea[k] for k in ("signal", "universeTop", "sizing", "rebalanceDays")})
+    return {**out, "preserve": preserve} if preserve else out
+
+
+def limits_of(registry, idea):
+    """The limits the plan that judged this idea put around it, for whoever runs it later."""
+    return next((r.get("preserve") for r in registry.rows() if r["kind"] == "PLAN" and idea["hash"] in r["ideas"]), None) if idea["agent"] != "base" else None
+
+
+def planned(row, plan):
+    """An idea as that campaign ran it: the limits did not exist in the first two."""
+    return core(row["value"], plan.get("preserve") if row["agent"] != "base" else None)
 
 
 def register_base(registry):
@@ -29,8 +46,9 @@ def register_base(registry):
         done = agents.judged(registry)  # an idea of an agent that only waits, or was discarded, does not take the place of an approved one
         known = {agents.rule_key(r["value"]) for r in agents.ideas(registry) if r["agent"] == "base" or r["hash"] in done}
         for idea in json.loads((HERE / "strategies.json").read_text()):
-            for rule in [{**idea, **p} for p in idea["parts"]] if "parts" in idea else [idea]:
-                rule = {k: v for k, v in rule.items() if k != "parts"}
+            rules = idea.get("parts") or idea.get("model", {}).get("rules")
+            for rule in [{**idea, **p} for p in rules] if rules else [] if "model" in idea else [idea]:
+                rule = {k: v for k, v in rule.items() if k not in ("parts", "model", "preserve", "twin")}
                 agents.validate(rule, agents.IDEA)
                 agents.coherent(rule)
             if agents.rule_key(idea) not in known:
@@ -69,6 +87,41 @@ def pending(registry, plan):
     return [h for h in plan["ideas"] if h not in done]
 
 
+def twins(by_hash, plan):
+    """{model: the simple one it has to improve on}, both in the same plan."""
+    titles = {by_hash[h]["value"]["title"]: h for h in plan["ideas"]}
+    return {h: titles[by_hash[h]["value"]["twin"]] for h in plan["ideas"] if by_hash[h]["value"].get("twin") in titles}
+
+
+def same(registry, data, classpath):
+    """Discards a waiting idea of an agent that would hold the same coins on the same days as an earlier one. Only positions are compared: no
+    return is read, so it neither spends statistical budget nor tells anyone what worked."""
+    everything, done, out = agents.ideas(registry), agents.judged(registry), agents.discarded(registry)
+    checked = {r["idea"] for r in registry.rows() if r["kind"] == "OVERLAP"}
+    new = [r for r in everything if r["agent"] != "base" and r["hash"] not in done | out | checked and "signal" in r["value"]]
+    if not new:
+        return
+    old = [r for r in everything if r["hash"] not in out or r["hash"] in done]
+    bare = lambda r: {k: v for k, v in core(r["value"]).items() if k != "preserve"}  # the limits are the same for everybody
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        (tmp / "plan.json").write_text(json.dumps({"ideas": {r["hash"]: bare(r) for r in {r["hash"]: r for r in old + new}.values()}}))
+        laboratory(classpath, "overlap", tmp / "plan.json", data / "panel-1d.csv.gz", tmp / "out.json")
+        shared = json.loads((tmp / "out.json").read_text())
+    gone = set()
+    with registry.alone():
+        for r in new:
+            others = [x for x in old if x["hash"] != r["hash"] and x["hash"] not in gone and (x["seq"] < r["seq"] or x["hash"] in done)]
+            most, twin = max(((shared[r["hash"]][x["hash"]], x["hash"]) for x in others), default=(0, None))
+            registry.add(agent="laboratory", kind="OVERLAP", status="OK", idea=r["hash"], overlap=most, of=twin)
+            if most >= SAME:
+                gone.add(r["hash"])
+                title = next(x["value"]["title"] for x in old if x["hash"] == twin)
+                registry.add(agent="laboratory", kind="REVIEW", status="OK", idea=r["hash"], value={"verdict": "DISCARD", "ruleMatchesReason": True,
+                             "mainObjection": f"Duplicate: {most:.0%} of what it holds is what «{title}» holds.", "knownResult": ""})
+            print(f"{most:.2f}", "duplicate" if most >= SAME else "new", r["agent"], r["value"]["title"], flush=True)
+
+
 @alone
 def run(registry, data, classpath, limit):
     register_base(registry)
@@ -88,12 +141,12 @@ def run(registry, data, classpath, limit):
         with registry.alone():
             plan = registry.add(agent="laboratory", kind="PLAN", status="OK", campaign=number, criteria=CRITERIA, seed=number,
                                 ideas=[r["hash"] for r in chosen], before=[h for p in plans for h in p["ideas"]],
-                                panelSha256=sha(panel), holdoutSha256=sha(reserved))
+                                panelSha256=sha(panel), holdoutSha256=sha(reserved), preserve=PRESERVE)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         (tmp / "plan.json").write_text(json.dumps({"campaign": plan["campaign"], "seed": plan["seed"],
-                                                   "before": [core(by_hash[h]["value"]) for h in plan["before"]],
-                                                   "hypotheses": {h: core(by_hash[h]["value"]) for h in plan["ideas"]}}))
+                                                   "before": [planned(by_hash[h], p) for p in plans if p["seq"] < plan["seq"] for h in p["ideas"]],
+                                                   "hypotheses": {h: planned(by_hash[h], plan) for h in plan["ideas"]}, "twins": twins(by_hash, plan)}))
         laboratory(classpath, "study", tmp / "plan.json", panel, tmp / "out.json")
         result = json.loads((tmp / "out.json").read_text())
     if result["criteria"] != plan["criteria"]:
@@ -107,7 +160,7 @@ def run(registry, data, classpath, limit):
                          failed=[c["name"] for c in f["checks"] if not c["passed"]], trials=result["trials"], window=[result["from"], result["to"]],
                          finding={k: v for k, v in f.items() if k not in ("id", "rule")})
     for f in sorted(result["findings"], key=lambda f: f["adjustedP"]):
-        print(f"{f['outcome']:18} p={f['adjustedP']:.3f} edge {f['edge']:7.2f} %  yearly {f['yearly']:7.2f} %  basket {f['basketYearly']:7.2f} %  "
+        print(f"{f['outcome']:18} p={f['adjustedP']:.3f} edge {f['edge']:7.2f} %  yearly {f['yearly']:7.2f} %  falls {f['drawdown']:5.1f} %  "
               f"{by_hash[f['id']]['agent']:7} {by_hash[f['id']]['value']['title']}")
 
 
@@ -126,7 +179,7 @@ def confirm(registry, data, classpath):
         registry.add(agent="laboratory", kind="HOLDOUT", status="OPENED", ideas=finalists)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
-        (tmp / "plan.json").write_text(json.dumps({"hypotheses": {h: core(by_hash[h]["value"]) for h in finalists}}))
+        (tmp / "plan.json").write_text(json.dumps({"hypotheses": {h: planned(by_hash[h], p) for p in plans for h in p["ideas"] if h in finalists}}))
         laboratory(classpath, "confirm", tmp / "plan.json", panel, reserved, tmp / "out.json")
         result = json.loads((tmp / "out.json").read_text())
     with registry.alone():
@@ -161,7 +214,7 @@ def report(registry):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["run", "confirm", "report"])
+    p.add_argument("command", choices=["run", "confirm", "same", "report"])
     p.add_argument("--registry", required=True, type=pathlib.Path)
     p.add_argument("--data", type=pathlib.Path)
     p.add_argument("--classpath")
@@ -175,6 +228,8 @@ def main():
         p.error("--data and --classpath are required")
     elif a.command == "run":
         run(registry, a.data, a.classpath, a.max)
+    elif a.command == "same":
+        same(registry, a.data, a.classpath)
     else:
         confirm(registry, a.data, a.classpath)
 

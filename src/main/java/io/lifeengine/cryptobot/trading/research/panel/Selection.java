@@ -10,25 +10,33 @@ import java.util.Map;
 import java.util.Random;
 
 /**
- * Decides which hypotheses of a campaign have an edge, counting the search that found them (CRYPTO-33).
+ * Decides which hypotheses of a campaign have an edge, counting the search that found them (CRYPTO-33), and that it keeps the capital (CRYPTO-34).
  *
  * <p>The edge is what is left after explaining a strategy with the basket it chooses from and with the most traded asset:
  * being invested while the market rises is not one. Its significance is measured against the best of <b>every variant ever
  * tried</b>, resampled together, so a thousand attempts need a better result than ten. Campaign {@code c} may spend
  * {@code 5 % / (c (c + 1))}; all the campaigns that will ever exist add up to 5 %.
  *
- * <p>The criteria were written before any strategy was run on real prices. Changing one needs another {@link #CRITERIA}.
+ * <p>The criteria of an edge were written before any strategy was run on real prices and have not moved. Those of risk were added, as
+ * extra conditions, before campaign 3. Changing one needs another {@link #CRITERIA}.
  */
 final class Selection {
 
     static final String ENGINE = "lab-2";
-    static final String CRITERIA = "criteria-2";
+    static final String CRITERIA = "criteria-3";
     static final double PROCESS_ERROR = 0.05;
     static final double CAPITAL = 1_000;
     static final int START_ASSETS = 10;
     static final int BLOCK = 20;
     static final double MIN_NEIGHBOURS = 0.7;
     static final int MIN_EXITS = 30;
+    // preservation of capital, asked for before campaign 3
+    static final double MAX_DRAWDOWN = 20;
+    static final double MAX_VOLATILITY = 15;
+    /** Yearly return for each point of the worst fall. */
+    static final double MIN_RETURN_TO_DRAWDOWN = 0.5;
+    /** One-sided 5 %: the bar for the part of a model that its simple twin does not already earn. */
+    static final double MIN_T_OVER_TWIN = 1.645;
     private static final int FOLDS = 6;
     private static final double YEAR = 365;
 
@@ -36,7 +44,7 @@ final class Selection {
 
     /** @param edge yearly return not explained by the market, percent */
     record Finding(String id, Strategy rule, String outcome, double edge, double t, double adjustedP, double nominalP, double deflatedSharpe,
-            double yearly, double sharpe, double drawdown, double basketYearly, double basketSharpe, double basketDrawdown, double exposure,
+            double yearly, double sharpe, double drawdown, double volatility, double basketYearly, double basketSharpe, double basketDrawdown, double exposure,
             double turnoverPerYear, double edgeAt100k, Map<String, Double> edgeByRegime, List<Check> checks) {}
 
     /**
@@ -183,24 +191,24 @@ final class Selection {
     }
 
     /** @param before every trial of the earlier campaigns, so this one pays for them */
-    static List<Finding> campaign(Market m, Map<String, Strategy> hypotheses, List<Trial> before, int campaign, int start, int end, long seed) {
+    static List<Finding> campaign(Market m, Map<String, Strategy> hypotheses, Map<String, String> twins, List<Trial> before, int campaign, int start, int end, long seed) {
         Map<String, List<Trial>> families = new LinkedHashMap<>();
         hypotheses.forEach((id, rule) -> families.put(id, rule.family().stream().map(r -> trial(m, r, start, end, CAPITAL, 1)).toList()));
-        return campaign(m, hypotheses, families, before, campaign, start, end, 1, resamples(campaign), seed);
+        return campaign(m, hypotheses, families, twins, before, campaign, start, end, 1, resamples(campaign), seed);
     }
 
-    static List<Finding> campaign(Market m, Map<String, Strategy> hypotheses, Map<String, List<Trial>> families, List<Trial> before, int campaign,
+    static List<Finding> campaign(Market m, Map<String, Strategy> hypotheses, Map<String, List<Trial>> families, Map<String, String> twins, List<Trial> before, int campaign,
             int start, int end, double costFactor, int resamples, long seed) {
         List<Trial> all = new ArrayList<>(before);
         families.values().forEach(all::addAll);
         double[] luck = bestOfLuck(all, resamples, seed);
         double variance = Statistics.variance(all.stream().mapToDouble(x -> Statistics.sharpe(x.edge())).toArray());
         List<Finding> out = new ArrayList<>();
-        hypotheses.forEach((id, rule) -> out.add(judge(m, id, rule, families.get(id), luck, all.size(), variance, allowance(campaign), start, end, costFactor)));
+        hypotheses.forEach((id, rule) -> out.add(judge(m, id, rule, families.get(id), twins.containsKey(id) ? families.get(twins.get(id)).get(0) : null, luck, all.size(), variance, allowance(campaign), start, end, costFactor)));
         return out;
     }
 
-    private static Finding judge(Market m, String id, Strategy rule, List<Trial> family, double[] luck, int trials, double variance, double allowance,
+    private static Finding judge(Market m, String id, Strategy rule, List<Trial> family, Trial twin, double[] luck, int trials, double variance, double allowance,
             int start, int end, double costFactor) {
         Trial x = family.get(0);
         double[] basket = PanelBacktest.basket(m, rule.top(), start, end);
@@ -213,7 +221,8 @@ final class Selection {
         double basketDrawdown = drawdown(basket);
         double yearly = yearly(x.run().returns());
         boolean clean = lookAheadFree(m, rule, start, end, costFactor, x.run());
-        List<Check> checks = List.of(
+        double volatility = round(100 * Math.sqrt(YEAR * Statistics.variance(x.run().returns())));
+        List<Check> checks = new ArrayList<>(List.of(
                 new Check("no look-ahead", clean, String.valueOf(clean)),
                 new Check("edge beats the luck of " + trials + " trials", p <= allowance, "p=" + round(p) + ", allowed " + round(allowance)),
                 new Check("makes money after costs", yearly > 0, yearly + " % a year"),
@@ -222,10 +231,17 @@ final class Selection {
                 new Check("edge when numbers are chosen with the past", forward > 0, percent(forward) + " %"),
                 new Check("edge without its best year", withoutBest > 0, percent(withoutBest) + " %"),
                 new Check("falls less than the basket", drawdown < basketDrawdown, drawdown + " % against " + basketDrawdown + " %"),
-                new Check("enough closed positions", x.run().exits() >= MIN_EXITS, String.valueOf(x.run().exits())));
+                new Check("enough closed positions", x.run().exits() >= MIN_EXITS, String.valueOf(x.run().exits())),
+                new Check("never falls more than " + MAX_DRAWDOWN + " %", drawdown <= MAX_DRAWDOWN, drawdown + " %"),
+                new Check("volatility under " + MAX_VOLATILITY + " % a year", volatility <= MAX_VOLATILITY, volatility + " %"),
+                new Check("return pays for the falls", yearly >= MIN_RETURN_TO_DRAWDOWN * drawdown, yearly + " % a year for a fall of " + drawdown + " %")));
+        if (twin != null) {
+            double t = explain(x.run(), twin.run().returns(), PanelBacktest.basket(m, 1, start, end)).t();
+            checks.add(new Check("adds to its simple twin", t >= MIN_T_OVER_TWIN, "t=" + round(t)));
+        }
         return new Finding(id, rule, checks.stream().allMatch(Check::passed) ? "HOLDOUT_CANDIDATE" : "REJECTED", percent(x.mean()), round(x.t()), round(p),
                 round(1 - Statistics.normalCdf(x.t())), round(Statistics.deflatedSharpe(Statistics.shape(x.edge()), trials, variance)), yearly,
-                sharpe(x.run().returns()), drawdown, yearly(basket), sharpe(basket), basketDrawdown, round(Statistics.mean(x.run().exposure())),
+                sharpe(x.run().returns()), drawdown, volatility, yearly(basket), sharpe(basket), basketDrawdown, round(Statistics.mean(x.run().exposure())),
                 round(x.run().turnover() / (x.edge().length / YEAR)), percent(trial(m, rule, start, end, 100_000, 1).mean()),
                 regimes(m, x.edge(), start), checks);
     }
@@ -247,7 +263,8 @@ final class Selection {
                 new Check("edge in days nobody used", x.mean() > 0, percent(x.mean()) + " %"),
                 new Check("edge survives double cost", dear > 0, percent(dear) + " %"),
                 new Check("makes money after costs", yearly > 0, yearly + " % a year"),
-                new Check("falls less than the basket", drawdown < drawdown(basket), drawdown + " % against " + drawdown(basket) + " %"));
+                new Check("falls less than the basket", drawdown < drawdown(basket), drawdown + " % against " + drawdown(basket) + " %"),
+                new Check("never falls more than " + MAX_DRAWDOWN + " %", drawdown <= MAX_DRAWDOWN, drawdown + " %"));
         return new Confirmation(checks.stream().allMatch(Check::passed) ? "PAPER_CANDIDATE" : "REJECTED", percent(x.mean()), round(x.t()), yearly,
                 yearly(basket), drawdown, drawdown(basket), x.run().exits(), checks);
     }

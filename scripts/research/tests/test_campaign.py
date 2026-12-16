@@ -28,7 +28,7 @@ class CampaignTest(unittest.TestCase):
             out = {"from": "a", "to": "b", "findings": {h: {"outcome": "REJECTED"} for h in plan["hypotheses"]}}
         else:
             out = {"criteria": c.CRITERIA, "trials": 9, "from": "a", "to": "b", "findings": [
-                {"id": h, "outcome": "HOLDOUT_CANDIDATE" if self.winner else "REJECTED", "adjustedP": 0.5, "edge": 7.77, "t": 1, "yearly": 1, "basketYearly": 1,
+                {"id": h, "outcome": "HOLDOUT_CANDIDATE" if self.winner else "REJECTED", "adjustedP": 0.5, "edge": 7.77, "t": 1, "yearly": 1, "basketYearly": 1, "drawdown": 1,
                  "checks": [{"name": "edge beats luck", "passed": self.winner}]} for h in plan["hypotheses"]]}
         paths[-1].write_text(json.dumps(out))
 
@@ -48,7 +48,7 @@ class CampaignTest(unittest.TestCase):
     def test_a_portfolio_of_rules_reaches_the_laboratory_whole(self):
         self.run_campaign()
         blends = [h for h in self.sent[0][1]["hypotheses"].values() if "parts" in h]
-        self.assertEqual([[p["signal"]["kind"] for p in b["parts"]] for b in blends], [["average_cross", "channel_breakout", "volatility_squeeze"]])
+        self.assertEqual([[p["signal"]["kind"] for p in b["parts"]] for b in blends], [["average_cross", "channel_breakout", "volatility_squeeze"]] * 3)
         self.assertEqual(len(self.sent[0][1]["hypotheses"]), len(json.loads((c.HERE / "strategies.json").read_text())))
 
     def test_a_campaign_that_died_runs_again_as_planned_and_costs_nothing_new(self):
@@ -116,6 +116,31 @@ class CampaignTest(unittest.TestCase):
     def test_the_report_counts_per_agent(self):
         self.run_campaign()
         self.assertEqual(set(c.report(self.registry)), {"local", "claude", "codex"})
+
+    def test_an_idea_that_holds_the_same_is_discarded_once_and_without_reading_a_return(self):
+        add = lambda agent, n: self.registry.add(agent=agent, kind="IDEA", status="OK", assigned="above_average", value={
+            "title": f"{agent} {n}", "reason": "r", "universeTop": 20, "sizing": "equal", "rebalanceDays": 1,
+            "signal": {"kind": "above_average", "lookbackDays": n, "secondDays": 0, "enter": 0, "exit": 0, "hold": 0}})
+        first, twin, other = add("local", 50), add("codex", 55), add("claude", 190)
+        calls = []
+
+        def overlap(classpath, command, plan, panel, out):
+            calls.append(command)
+            names = list(json.loads(plan.read_text())["ideas"])
+            out.write_text(json.dumps({a: {b: 1 if a == b else 0.93 if {a, b} == {first["hash"], twin["hash"]} else 0.2 for b in names} for a in names}))
+
+        with mock.patch.object(c, "laboratory", overlap):
+            c.same(self.registry, self.data, "cp")
+            c.same(self.registry, self.data, "cp")
+        self.assertEqual(calls, ["overlap"])
+        self.assertEqual(c.agents.discarded(self.registry), {twin["hash"]})
+
+    def test_the_limits_go_around_the_ideas_of_agents_and_a_model_knows_its_twin(self):
+        base, agent = {"agent": "base", "value": {"model": {"kind": "ridge"}}}, {"agent": "codex", "value": {"parts": [1]}}
+        plan = {"preserve": c.PRESERVE}
+        self.assertEqual((c.planned(base, plan), c.planned(agent, plan), c.planned(agent, {})), ({"model": {"kind": "ridge"}}, {"parts": [1], "preserve": c.PRESERVE}, {"parts": [1]}))
+        rows = {"a": {"value": {"title": "simple"}}, "b": {"value": {"title": "model", "twin": "simple"}}}
+        self.assertEqual((c.twins(rows, {"ideas": ["a", "b"]}), c.twins(rows, {"ideas": ["b"]})), ({"b": "a"}, {}))
 
 
 if __name__ == "__main__":

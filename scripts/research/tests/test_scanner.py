@@ -85,6 +85,32 @@ class ScannerTest(unittest.TestCase):
         self.assertNotIn('"POST"', text)
         self.assertNotIn("api_key", text.lower())
 
+    def test_funding_seen_many_times_is_one_opportunity_for_each_coin(self):
+        store = self.store()
+        with mock.patch.object(s.time, "time") as clock:
+            for hour in range(30):
+                for look in range(6):
+                    clock.return_value = 3600 * (1000 + hour) + look * 600
+                    store.sample("carry", "BTC binance", 0, 70.0)
+                    store.sample("carry", "BTC okx", 0, 20.0)
+                    store.sample("carry", "ETH binance", 0, -5.0)
+        (line,) = s.payers(store.db, 0, {"BTC": 1.0})
+        self.assertEqual((line["coin"], line["route"], line["hours"], line["routes"], line["open"]), ("BTC", "BTC binance", 30, 2, True))
+        # 0.70 % a month over twice the money, less 1 % a year of liquidations
+        self.assertAlmostEqual(line["yearly"], 0.70 * 365 / 30 / 2 - 1.0)
+        # one month at 1 % gross: 30 hours of it, less 0.30 % of costs, over twice the money
+        self.assertAlmostEqual(line["real"], (1.0 * 30 / 720 - 0.30) / 2)
+        self.assertEqual(s.coverage(store.db)["measured"], 30)
+
+    def test_a_rate_that_stops_paying_for_hours_starts_another_episode(self):
+        store, hours = self.store(), []
+        with mock.patch.object(s.time, "time") as clock:
+            for hour, net in enumerate([5, 5, -1, -1, 5, -1, -1, -1, 5]):
+                clock.return_value = 3600 * (1000 + hour)
+                store.sample("carry", "BTC binance", 0, net)
+                hours.append(s.payers(store.db, 0)[0]["hours"])
+        self.assertEqual(hours, [1, 2, 2, 2, 3, 3, 3, 3, 1])
+
 
 if __name__ == "__main__":
     unittest.main()

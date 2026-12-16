@@ -26,6 +26,8 @@ import java.util.stream.IntStream;
  * confirm  PLAN PANEL HOLDOUT OUT  the only reading of the reserved days, for the finalists of a study
  * arena    PLAN OUT START FILES...  what each strategy would have done every day since START, with the files only as history
  * calibrate OUT HISTORIES [PANEL]   is the chance still honest after ten campaigns?
+ * null     PLAN HISTORIES PANEL    how often these same hypotheses would pass if the days had no order
+ * overlap  PLAN PANEL OUT          how much of the time two ideas hold the same thing; no return is read
  * universe PANEL OUT               the universe of each month, to compare with the one of binance_history.py
  * trace    RULE PANEL OUT          returns of one rule, to compare with another engine
  * </pre>
@@ -46,13 +48,34 @@ public final class PanelLab {
             case "confirm" -> confirm(Path.of(args[1]), Path.of(args[2]), Path.of(args[3]), Path.of(args[4]));
             case "arena" -> arena(Path.of(args[1]), Path.of(args[2]), args[3], java.util.Arrays.stream(args).skip(4).map(Path::of).toArray(Path[]::new));
             case "calibrate" -> calibrate(Path.of(args[1]), Integer.parseInt(args[2]), args.length > 3 ? Path.of(args[3]) : null);
+            case "null" -> nothing(Path.of(args[1]), Integer.parseInt(args[2]), Path.of(args[3]));
+            case "overlap" -> overlap(Path.of(args[1]), Path.of(args[2]), Path.of(args[3]));
             case "universe" -> universe(Path.of(args[1]), Path.of(args[2]));
             case "trace" -> trace(Path.of(args[1]), Path.of(args[2]), Path.of(args[3]));
             default -> throw new IllegalArgumentException(args[0]);
         }
     }
 
+    /** A rule, several {@code parts}, or a {@code model}; with {@code preserve}, less of it when the risk is high. */
     static Strategy strategy(JsonNode idea) {
+        if (idea.has("preserve")) {
+            JsonNode p = idea.get("preserve");
+            return new Preserved(chosen(idea), p.get("volatility").asDouble(), p.get("filterDays").asInt());
+        }
+        return chosen(idea);
+    }
+
+    private static Strategy chosen(JsonNode idea) {
+        if (idea.has("model")) {
+            JsonNode x = idea.get("model");
+            if (x.has("rules")) {
+                List<Rule> rules = new ArrayList<>();
+                x.get("rules").forEach(p -> rules.add(rule(p)));
+                return new Experts(rules, x.get("speed").asDouble(), x.get("halfLifeDays").asInt());
+            }
+            return new Learned(Learned.Model.valueOf(x.get("kind").asText().toUpperCase(Locale.ROOT)), x.get("hold").asInt(), x.get("universeTop").asInt(),
+                    x.get("horizonDays").asInt(), x.get("strength").asDouble());
+        }
         if (!idea.has("parts")) {
             return rule(idea);
         }
@@ -68,7 +91,7 @@ public final class PanelLab {
                 "inverse_volatility".equals(idea.get("sizing").asText()), idea.get("rebalanceDays").asInt());
     }
 
-    /** {@code {"campaign": 1, "seed": 1, "before": [idea], "hypotheses": {"id": idea}}}; {@code before} is everything judged earlier. */
+    /** {@code {"campaign": 1, "seed": 1, "before": [idea], "hypotheses": {"id": idea}, "twins": {"id": "id of the simple one"}}}; {@code before} is everything judged earlier. */
     private static void study(Path plan, Path panel, Path out) throws IOException {
         JsonNode p = JSON.readTree(plan.toFile());
         Market m = Market.read(panel);
@@ -80,7 +103,9 @@ public final class PanelLab {
         }
         Map<String, Strategy> hypotheses = new LinkedHashMap<>();
         p.get("hypotheses").fields().forEachRemaining(e -> hypotheses.put(e.getKey(), strategy(e.getValue())));
-        List<Selection.Finding> findings = Selection.campaign(m, hypotheses, before, p.get("campaign").asInt(), start, end, p.get("seed").asLong());
+        Map<String, String> twins = new LinkedHashMap<>();
+        p.path("twins").fields().forEachRemaining(e -> twins.put(e.getKey(), e.getValue().asText()));
+        List<Selection.Finding> findings = Selection.campaign(m, hypotheses, twins, before, p.get("campaign").asInt(), start, end, p.get("seed").asLong());
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("engine", Selection.ENGINE);
         result.put("criteria", Selection.CRITERIA);
@@ -139,6 +164,75 @@ public final class PanelLab {
 
     private static List<Double> list(double[] x) {
         return java.util.Arrays.stream(x).boxed().toList();
+    }
+
+    private static void nothing(Path plan, int histories, Path panel) throws IOException {
+        JsonNode p = JSON.readTree(plan.toFile());
+        int campaign = p.get("campaign").asInt();
+        Map<String, Strategy> hypotheses = new LinkedHashMap<>();
+        p.get("hypotheses").fields().forEachRemaining(e -> hypotheses.put(e.getKey(), strategy(e.getValue())));
+        Market real = Market.read(panel);
+        int from = Selection.index(real, "2020-01-01");
+        double[][] x = IntStream.range(0, histories).parallel().mapToObj(h -> {
+            Market m = Synthetic.shuffled(real, from, real.days - 1, 1, 5_000_011L * (h + 1));
+            int start = m.firstDayWith(Selection.START_ASSETS);
+            List<Selection.Trial> all = new ArrayList<>();
+            List<Double> mine = new ArrayList<>();
+            hypotheses.values().forEach(s -> {
+                List<Selection.Trial> family = s.family().stream().map(f -> Selection.trial(m, f, start, m.days - 1, Selection.CAPITAL, 0)).toList();
+                all.addAll(family);
+                mine.add(family.get(0).t());
+            });
+            double[] luck = Selection.bestOfLuck(all, 5_000, h);
+            double best = mine.stream().mapToDouble(t -> Selection.chance(luck, t)).min().orElseThrow();
+            return new double[] {best <= 0.05 ? 1 : 0, best <= 0.01 ? 1 : 0, best <= Selection.allowance(campaign) ? 1 : 0};
+        }).toArray(double[][]::new);
+        for (int k = 0; k < 3; k++) {
+            int at = k;
+            System.out.println("p <= " + new double[] {0.05, 0.01, Selection.round(Selection.allowance(campaign))}[k] + " in "
+                    + java.util.Arrays.stream(x).mapToDouble(r -> r[at]).sum() + " of " + histories + " histories without an edge");
+        }
+    }
+
+    /** Shared weight over joint weight, all days together: 1 is the same portfolio every day. */
+    private static void overlap(Path plan, Path panel, Path out) throws IOException {
+        Market m = Market.read(panel);
+        int start = m.firstDayWith(Selection.START_ASSETS);
+        Map<String, float[][]> held = new LinkedHashMap<>();
+        JSON.readTree(plan.toFile()).get("ideas").fields().forEachRemaining(e -> {
+            Strategy s = strategy(e.getValue()).fresh();
+            boolean[][] on = new boolean[s.parts()][m.assets.length];
+            double[] weights = new double[m.assets.length];
+            float[][] days = new float[m.days - start][];
+            for (int t = start; t < m.days; t++) {
+                if ((t - start) % s.rebalance() == 0) {
+                    s.target(m, t, on, weights);
+                }
+                int[] members = m.members[t];
+                days[t - start] = new float[members.length];
+                for (int i = 0; i < members.length; i++) {
+                    days[t - start][i] = (float) weights[members[i]];
+                }
+            }
+            held.put(e.getKey(), days);
+        });
+        Map<String, Map<String, Double>> result = new LinkedHashMap<>();
+        held.forEach((a, x) -> {
+            Map<String, Double> row = new LinkedHashMap<>();
+            held.forEach((b, y) -> {
+                double shared = 0;
+                double joint = 0;
+                for (int t = 0; t < x.length; t++) {
+                    for (int i = 0; i < x[t].length; i++) {
+                        shared += Math.min(x[t][i], y[t][i]);
+                        joint += Math.max(x[t][i], y[t][i]);
+                    }
+                }
+                row.put(b, joint == 0 ? 1 : Selection.round(shared / joint));
+            });
+            result.put(a, row);
+        });
+        JSON.writeValue(out.toFile(), result);
     }
 
     private static void universe(Path panel, Path out) throws IOException {
@@ -220,7 +314,7 @@ public final class PanelLab {
             for (int c = 1; c <= CAMPAIGNS; c++) {
                 Map<String, Strategy> rules = draw(r, PER_CAMPAIGN);
                 Map<String, List<Selection.Trial>> families = families(m, rules, start, costFactor);
-                List<Selection.Finding> found = Selection.campaign(m, rules, families, before, c, start, m.days - 1, costFactor, 1_000, h);
+                List<Selection.Finding> found = Selection.campaign(m, rules, families, Map.of(), before, c, start, m.days - 1, costFactor, 1_000, h);
                 families.values().forEach(before::addAll);
                 if (c == 1 && found.stream().anyMatch(f -> f.nominalP() <= 0.05)) {
                     hit[0] = 1;
@@ -295,14 +389,14 @@ public final class PanelLab {
 
     /** The right rule among nineteen drawn at random, in the first campaign. */
     static Seen sees(double planted, int histories) {
-        Rule right = new Rule(Rule.Kind.RETURN_SIGN, 90, 0, 0, 0, 0, 10, false, 1);
+        Strategy right = new Preserved(new Rule(Rule.Kind.RETURN_SIGN, 90, 0, 0, 0, 0, 10, false, 1), 10, 0); // the risk criteria count too
         double[][] x = IntStream.range(0, histories).parallel().mapToObj(h -> {
             Market m = Synthetic.market(7_000_003L * (h + 1), DAYS, 1.2, planted);
             int start = m.firstDayWith(Selection.START_ASSETS);
             Map<String, Strategy> rules = draw(new Random(h), PER_CAMPAIGN - 1);
             rules.put("right", right);
             Map<String, List<Selection.Trial>> families = families(m, rules, start, 1);
-            Selection.Finding f = Selection.campaign(m, rules, families, List.of(), 1, start, m.days - 1, 1, 1_000, h).get(PER_CAMPAIGN - 1);
+            Selection.Finding f = Selection.campaign(m, rules, families, Map.of(), List.of(), 1, start, m.days - 1, 1, 1_000, h).get(PER_CAMPAIGN - 1);
             return new double[] {Statistics.sharpe(families.get("right").get(0).edge()) * Math.sqrt(365), f.outcome().equals("HOLDOUT_CANDIDATE") ? 1 : 0,
                     f.adjustedP() <= Selection.allowance(1) ? 1 : 0};
         }).toArray(double[][]::new);

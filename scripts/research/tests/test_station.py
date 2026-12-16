@@ -94,6 +94,53 @@ class StationTest(unittest.TestCase):
             p.kill()
         self.assertEqual(self.jobs(), {})
 
+    def agent(self, when, agent="claude", most=2):
+        """One call of an agent at that moment, with a program that answers nothing of use."""
+        registry = self.station.registry()
+        with mock.patch.object(s.agents, "now", lambda: s.utc(when)), mock.patch.dict(s.agents.DAILY_CALLS, {agent: most}), \
+                mock.patch.object(s.agents, "ask", side_effect=ValueError("no answer")):
+            return s.agents.call(registry, agent, "IDEA", "x", {}, lambda v: None, assigned="rsi")
+
+    def test_the_calls_of_a_day_start_again_at_midnight_utc(self):
+        noon = 20_000 * s.DAY + s.DAY // 2
+        for _ in range(2):
+            self.agent(noon)
+        with self.assertRaises(s.agents.Refused):
+            self.agent(noon + 11 * s.HOUR)
+        self.agent(noon + 12 * s.HOUR)
+
+    def test_without_calls_left_an_agent_waits_for_the_next_day_and_the_local_one_goes_on(self):
+        now, done = 20_000 * s.DAY + 700, []
+        for hour in range(24):
+            self.station.plan(now + hour * s.HOUR, self.rules)
+            while job := self.station.queue.next(now + hour * s.HOUR):
+                done.append(job["name"])
+                refused = job["name"].endswith(("claude", "codex"))
+                self.station.queue.start(job, now)
+                self.station.queue.end(job, int(refused), "refused: claude reached its 6 calls of today" if refused else "", now + hour * s.HOUR, self.rules)
+        self.assertEqual({n: done.count(n) for n in set(done)}, {"arena": 1, "report": 1, "propose local": 6, "propose claude": 1, "propose codex": 1, "review claude": 1, "review codex": 1})
+        self.station.plan(now + s.DAY, self.rules)
+        self.assertEqual(sum(status == "WAITING" for status, _ in self.jobs().values()), 7)
+
+    def test_the_local_model_leaves_the_card_when_somebody_needs_it(self):
+        with mock.patch.object(s, "somebody_needs_it", lambda most: True), mock.patch.object(s.subprocess, "Popen", side_effect=AssertionError):
+            self.assertEqual(s.local(self.station.data), s.LATER)
+
+    def test_a_program_that_loads_the_card_twice_in_a_row_counts_and_a_moment_does_not(self):
+        for looks, needed in (([90, 90], True), ([90, 3], False), ([10], False)):
+            with mock.patch.object(s, "playing", lambda: False), mock.patch.object(s, "foreign_load", side_effect=looks), mock.patch.object(s.time, "sleep", return_value=None):
+                self.assertEqual(bool(s.somebody_needs_it(40)), needed)
+
+    def test_a_game_of_steam_is_seen_by_its_command(self):
+        self.assertFalse(s.playing())
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "SteamLaunch", "AppId=1"])
+        try:
+            time.sleep(0.3)
+            self.assertTrue(s.playing())
+        finally:
+            p.kill()
+            p.wait()
+
 
 if __name__ == "__main__":
     unittest.main()

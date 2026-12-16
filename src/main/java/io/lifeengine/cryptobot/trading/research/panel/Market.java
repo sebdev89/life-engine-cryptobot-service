@@ -14,6 +14,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.GZIPInputStream;
 
 /**
@@ -48,6 +49,8 @@ public final class Market {
     final double[][] sumSquare;
     final double[][] sumGain;
     final double[][] sumVolume;
+    /** What a learning strategy already worked out from this market, so that its neighbours do not do it again. */
+    final Map<Object, Object> memo = new ConcurrentHashMap<>();
 
     Market(String[] assets, long firstDay, double[][] open, double[][] close, double[][] volume) {
         this.assets = assets;

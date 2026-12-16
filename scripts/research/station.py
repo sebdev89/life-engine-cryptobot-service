@@ -97,6 +97,24 @@ class Station:
         out = {r["idea"] for r in rows if r["kind"] == "REVIEW" and r["status"] == "OK" and not (r["value"]["verdict"] == "TEST" and r["value"]["ruleMatchesReason"])}
         return [r for r in agents.ideas(registry) if r["hash"] not in done | out]
 
+    def resources(self):
+        """What systemd counted for this run of the station, scanner and jobs included. None when it is not running under it."""
+        names = "ActiveEnterTimestampMonotonic,MemoryCurrent,MemoryPeak,CPUUsageNSec,NRestarts"
+        try:
+            text = subprocess.run(["systemctl", "--user", "show", "cryptobot-lab", "-p", names], capture_output=True, text=True, timeout=10).stdout
+            x = {k: int(v) for k, v in (line.split("=", 1) for line in text.splitlines()) if v.isdigit()}
+            up = time.monotonic() - x["ActiveEnterTimestampMonotonic"] / 1e6
+            return {"hours": up / HOUR, "memoryMb": x["MemoryCurrent"] / 2**20, "peakMb": x.get("MemoryPeak", 0) / 2**20, "cores": x["CPUUsageNSec"] / 1e9 / up, "restarts": x["NRestarts"]}
+        except (OSError, KeyError, ZeroDivisionError, subprocess.SubprocessError):
+            return None
+
+    def liquidation_costs(self):
+        """{coin: percent a year} that liquidations took in the past, from the hour by hour study, with a collateral as large as the position."""
+        try:
+            return json.loads((self.data / "funding" / "carry.json").read_text())["yearlyLostToLiquidation"]
+        except (OSError, KeyError, ValueError):
+            return {}
+
     def plan(self, now, rules):
         """One job for each period. After days off only the last period is asked for: the arena adds by itself every day it missed."""
         self.queue.add(f"arena {int(now - 600) // DAY}", "arena", now)
@@ -184,11 +202,61 @@ class Station:
         self.keep_scanner(limits())
 
 
+def playing():
+    """Steam puts this in the command of whatever game it starts."""
+    for p in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            if b"SteamLaunch\0AppId=" in p.read_bytes():
+                return True
+        except OSError:
+            pass  # it ended meanwhile
+    return False
+
+
+def foreign_load():
+    """Percent of the card that the busiest program outside this job is using."""
+    text, most = subprocess.run(["nvidia-smi", "pmon", "-c", "1", "-s", "u"], capture_output=True, text=True, timeout=20).stdout, 0
+    for x in (line.split() for line in text.splitlines() if not line.startswith("#")):
+        try:
+            if x[3] != "-" and os.getpgid(int(x[1])) != os.getpgrp():
+                most = max(most, int(x[3]))
+        except (IndexError, ValueError, OSError):
+            pass
+    return most
+
+
+def somebody_needs_it(most):
+    """le-gpu knows only Counter-Strike. This adds any game of Steam, and whatever loads the card two looks in a row."""
+    return playing() or foreign_load() >= most and (time.sleep(2) or foreign_load() >= most)
+
+
+def same(data):
+    """Duplicates leave the queue before anyone spends a call on them. It needs the newer laboratory; the arena keeps its own."""
+    lab = HERE.parent / "lab-3"
+    if lab.exists():
+        try:
+            campaign.same(agents.Registry(data / "agents"), data / "binance-1d", f"{lab}/classes:{lab}/lib/*")
+        except (RuntimeError, OSError) as e:
+            print("duplicates were not looked for:", str(e)[-200:], flush=True)
+
+
 def local(data):
     """The local model is loaded only while it works. Runs inside le-gpu, which ends the whole group if a game starts."""
     rules, url = limits(), agents.LOCAL_URL
+    most, over, taken = rules.get("foreignGpuPercent", 40), threading.Event(), threading.Event()
+    if somebody_needs_it(most):
+        print("the card is in use")
+        return LATER
     server = subprocess.Popen([str(OLLAMA / "bin/ollama"), "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               env={**os.environ, "OLLAMA_HOST": url.split("//")[1], "OLLAMA_MODELS": str(OLLAMA / "models")})
+
+    def watch():
+        while not over.wait(3):
+            if somebody_needs_it(most):
+                taken.set()
+                return server.kill()
+
+    threading.Thread(target=watch, daemon=True).start()
     try:
         for _ in range(60):
             if server.poll() is not None:
@@ -201,13 +269,28 @@ def local(data):
         agents.free_of_charge("local")
         registry = agents.Registry(data / "agents")
         registry.verify()
-        agents.propose(registry, "local", rules["propose"]["local"]["count"])
+        for _ in range(rules["propose"]["local"]["count"]):
+            if not taken.is_set():
+                agents.propose(registry, "local", 1)
+    except RuntimeError:
+        if not taken.is_set():
+            raise
     finally:
+        over.set()
         server.terminate()
         server.wait()
+    if taken.is_set():
+        print("the card was needed by somebody else")
+        return LATER
+    same(data)
 
 
+CAMPAIGN_HOURS = 14 * 24
 OUTCOMES = {"HOLDOUT_CANDIDATE": "finalista", "REJECTED": "rechazada"}
+
+
+def shown(x):
+    return "" if x is None else x
 
 
 def report(station, now=None):
@@ -226,19 +309,28 @@ def report(station, now=None):
             out.append(f"{len(t['rows'])} carteras congeladas el {t['start']}. Todavía sin días cerrados.")
             continue
         out += [f"Día {t['days']} desde el {t['start']}. Se evalúan el día {t['judgedAtDay']}; antes, el orden no dice nada.", "",
-                "| Cartera | Neto % | Caída máx. % | Invertido % | Costos USD |", "|---|---|---|---|---|"]
+                "| Cartera | Neto % | Canasta con igual exposición % | Canasta con igual riesgo % | Caída máx. % | Invertido % | Costos USD |", "|---|---|---|---|---|---|---|"]
         for r in t["rows"]:
-            out.append(f"| {r['strategy']}{' (descalificada)' if r.get('disqualified') else ''} | {r['net']} | {r['drawdown']} | {r.get('exposure', '')} | {r.get('costs', '')} |")
+            out.append(f"| {r['strategy']}{' (descalificada)' if r.get('disqualified') else ''} | {r['net']} | {shown(r.get('sameExposure'))} | {shown(r.get('sameRisk'))} | {r['drawdown']} | {r.get('exposure', '')} | {r.get('costs', '')} |")
     out += ["", "## Escáner de precios (24 h)", ""]
     if station.scan.exists():
-        s = scanner.report(sqlite3.connect(station.scan), 24)
-        names = {"cross": "Entre exchanges", "triangle": "Triangular", "carry": "Funding, 30 días", "basis": "Futuro con vencimiento, por año", "making": "Market making (techo)"}
+        db = sqlite3.connect(station.scan)
+        s, seen, lines = scanner.report(db, 24), scanner.coverage(db), scanner.payers(db, now - DAY, station.liquidation_costs())
+        names = {"cross": "Entre exchanges", "triangle": "Triangular", "basis": "Futuro con vencimiento, por año", "making": "Market making (techo)"}
         out += ["| Tipo | Miradas | Con ganancia teórica | Mejor neto | Dónde |", "|---|---|---|---|---|"]
-        out += [f"| {names[k['kind']]} | {k['looks']} | {k['positive']} | {k['bestNetBps'] / 100:.2f} % | {k['bestRoute']} |" for k in s["kinds"]]
+        out += [f"| {names[k['kind']]} | {k['looks']} | {k['positive']} | {k['bestNetBps'] / 100:.2f} % | {k['bestRoute']} |" for k in s["kinds"] if k["kind"] in names]
         out += ["", *[f"- {names[o['kind']]}, USD {o['sizeUsd']:.0f}: {o['count']} oportunidades, {o['confirmed']} confirmadas, duración media {o['averageSeconds']} s, "
                       f"suma teórica USD {o['confirmedUsd']}." for o in s["opportunities"]]]
         if not s["opportunities"]:
             out.append("Ninguna oportunidad entre exchanges ni triangular superó las comisiones.")
+        out += ["", f"Horas medidas: {seen['measured']} de {seen['elapsed']} desde que empezó; la meta es {CAMPAIGN_HOURS} (14 días).", "", "### Funding sin dirección de precio", "",
+                "Una línea por moneda: mirarla muchas veces, o en varios exchanges, no la convierte en varias oportunidades. Los porcentajes son sobre todo el capital "
+                "(posición más garantía), después de comisiones y de lo que costaron las liquidaciones en el pasado. No descuentan la quiebra del exchange.", ""]
+        if lines:
+            out += ["| Moneda | Mejor camino | Horas pagando | Anual si la tasa siguiera igual | Cobrado hasta ahora, ya pagados los costos |", "|---|---|---|---|---|"]
+            out += [f"| {x['coin']} | {x['route']} | {x['hours']}{'' if x['open'] else ' (terminó)'} | {x['yearly']:.1f} %{'' if x['liquidationKnown'] else ' (sin estimar liquidaciones)'} | {x['real']:.2f} % |" for x in lines]
+        else:
+            out.append("Ninguna moneda paga lo suficiente para cubrir los costos en un mes.")
         bad = [x["source"] for x in s["sources"] if x["failed"] > x["ok"]]
         if bad:
             problems.append("Fuentes que fallan más de la mitad de las veces: " + ", ".join(bad))
@@ -267,6 +359,14 @@ def report(station, now=None):
     problems += [f"{j['name']}: {j['note']}" for j in jobs if "calls of today" not in j["note"]]
     if len(waiting) >= 15:
         problems.append(f"Hay {len(waiting)} hipótesis listas: conviene decidir si se corre una campaña.")
+    out += ["", "## Estación", ""]
+    use = station.resources()
+    if use:
+        out += [f"Andando hace {use['hours']:.1f} h, {use['restarts']} reinicios. Memoria {use['memoryMb']:.0f} MB (pico {use['peakMb']:.0f}). Procesador: {use['cores']:.2f} núcleos en promedio.", ""]
+    work = station.queue.db.execute("""SELECT name, sum(status='DONE') done, sum(status='REFUSED') refused, sum(status='FAILED') failed, sum(status='WAITING') waiting,
+        avg(CASE WHEN status='DONE' THEN endedAt-startedAt END) seconds FROM job WHERE coalesce(endedAt, dueAt)>=? AND status<>'REPLACED' GROUP BY name""", (now - DAY,)).fetchall()
+    out += ["| Trabajo | Hechos | Sin cupo o rechazados | Fallidos | Esperando | Segundos |", "|---|---|---|---|---|---|"]
+    out += [f"| {j['name']} | {j['done']} | {j['refused']} | {j['failed']} | {j['waiting']} | {shown(j['seconds'] and round(j['seconds']))} |" for j in work]
     out += ["", "## Para mirar", "", *([f"- {p}" for p in problems] or ["Nada."]), ""]
     text = "\n".join(out)
     (station.folder / "reports" / f"{day:%Y-%m-%d}.md").write_text(text)
@@ -295,7 +395,7 @@ def main():
     p.add_argument("--data", type=pathlib.Path, required=True)
     a = p.parse_args()
     if a.command == "local":
-        return local(a.data)
+        sys.exit(local(a.data) or 0)
     station = Station(a.data)
     if a.command == "run":
         station.run()

@@ -191,7 +191,7 @@ class PanelLabTest {
         for (double planted : new double[] {0.006, 0}) {
             Market m = Synthetic.market(11, 2_500, 1.2, planted);
             List<Selection.Finding> found =
-                    Selection.campaign(m, Map.of("momentum", MOMENTUM), List.of(), 1, m.firstDayWith(10), m.days - 1, 1);
+                    Selection.campaign(m, Map.of("momentum", new Preserved(MOMENTUM, 10, 0)), Map.of(), List.of(), 1, m.firstDayWith(10), m.days - 1, 1);
             assertThat(found.get(0).outcome()).isEqualTo(planted > 0 ? "HOLDOUT_CANDIDATE" : "REJECTED");
             assertThat(found.get(0).checks().get(0).passed()).isTrue();
         }
@@ -283,7 +283,7 @@ class PanelLabTest {
         assertThatThrownBy(() -> new Rule(Rule.Kind.RELATIVE_STRENGTH, 50, 0, 0, 0, 10, 10, false, 1)).isInstanceOf(IllegalArgumentException.class);
     }
 
-    /** {@code scripts/research/reference/engine.py} was written by another agent from docs/RESEARCH-LAB-2.md, without seeing this code. */
+    /** {@code scripts/research/reference/engine.py} was written by another agent from docs/RESEARCH-LAB-2.md, without seeing this code; only `preserve` was added here. */
     @Test
     void anotherEngineGetsTheSameReturns(@TempDir Path dir) throws Exception {
         Market m = Synthetic.market(21, 700, 0, 0);
@@ -292,9 +292,9 @@ class PanelLabTest {
         List<String> command = new java.util.ArrayList<>(List.of("python3", "-I", "scripts/research/reference/engine.py", panel.toString()));
         Random r = new Random(9);
         List<Strategy> rules = new java.util.ArrayList<>();
-        while (rules.size() < 60) {
+        while (rules.size() < 90) {
             List<Rule> parts = new java.util.ArrayList<>();
-            for (int wanted = rules.size() < 45 ? 1 : 2 + r.nextInt(2); parts.size() < wanted; ) {
+            for (int wanted = rules.size() % 4 < 3 ? 1 : 2 + r.nextInt(2); parts.size() < wanted; ) {
                 Rule rule = Rule.random(r);
                 boolean weighsOne = rule.kind() == Rule.Kind.RATIO_ZSCORE && rule.inverseVolatility(); // of one asset there is nothing to weigh
                 if (!weighsOne && (wanted == 1 || rule.rebalance() == 1)) {
@@ -302,10 +302,14 @@ class PanelLabTest {
                 }
             }
             Path file = dir.resolve(rules.size() + ".json");
-            new ObjectMapper().writeValue(file.toFile(), parts.size() == 1 ? json(parts.get(0)) : Map.of("parts", parts.stream().map(PanelLabTest::json).toList()));
+            Map<String, Object> idea = new java.util.HashMap<>(parts.size() == 1 ? json(parts.get(0)) : Map.of("parts", parts.stream().map(PanelLabTest::json).toList()));
+            if (rules.size() >= 60) {
+                idea.put("preserve", Map.of("volatility", 5 + r.nextInt(30), "filterDays", r.nextInt(3) * 60));
+            }
+            new ObjectMapper().writeValue(file.toFile(), idea);
             command.add(file.toString());
             command.add(dir.resolve(rules.size() + ".csv").toString());
-            rules.add(parts.size() == 1 ? parts.get(0) : new Blend(parts));
+            rules.add(PanelLab.strategy(new ObjectMapper().valueToTree(idea)));
         }
         Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
         assertThat(p.waitFor()).as(new String(p.getInputStream().readAllBytes())).isZero();

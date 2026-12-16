@@ -117,13 +117,14 @@ def code(classpath):
 
 
 def enter(registry, arena, classpath, hashes):
-    known = {r["hash"]: r["value"] for r in agents.ideas(registry)}
+    ideas = {r["hash"]: r for r in agents.ideas(registry)}
+    known = {h: r["value"] for h, r in ideas.items()}
     with arena.alone():
         inside = {h for r in arena.rows() if r["kind"] == "ENTRY" for h in r["ideas"]}
         chosen = [h for h in (next(h for h in known if h.startswith(x)) for x in hashes) if h not in inside]
         if chosen:
             arena.add(agent="arena", kind="ENTRY", status="OBSERVATION", start=iso(today()), capital=1000, code=code(classpath), ideas=chosen,
-                      strategies={h: campaign.core(known[h]) for h in chosen}, titles={h: known[h]["title"] for h in chosen})
+                      strategies={h: campaign.core(known[h], campaign.limits_of(registry, ideas[h])) for h in chosen}, titles={h: known[h]["title"] for h in chosen})
     return chosen
 
 
@@ -168,6 +169,15 @@ def measures(returns):
             "sharpe": round(mean / deviation * math.sqrt(365), 2) if deviation and len(returns) >= 30 else None}
 
 
+def equals(returns, basket, invested):
+    """The 20 largest held only as much as the strategy was invested on average, and only as much as gives its same volatility. Both are
+    known after the fact: they explain a result, nobody could have traded them. Nothing here reaches the laboratory or a portfolio."""
+    spread = lambda x: math.sqrt(sum((r - sum(x) / len(x)) ** 2 for r in x) / len(x))
+    less = lambda share: measures([share * r for r in basket])
+    risk = min(1.0, spread(returns) / spread(basket)) if len(returns) >= 5 and spread(basket) else None
+    return {"sameExposure": less(sum(invested) / len(invested))["net"] if invested else None, "sameRisk": None if risk is None else less(risk)["net"]}
+
+
 def table(arena):
     out, rows = [], arena.rows()
     for entry in [r for r in rows if r["kind"] == "ENTRY"]:
@@ -177,7 +187,8 @@ def table(arena):
             for h in entry["ideas"]:
                 m, state = measures([d["returns"][h] for d in days]), states.get(h, {"exposure": 0, "costs": 0, "exits": 0})
                 lines.append({"strategy": entry["titles"][h], **m, "exposure": round(100 * state["exposure"]), "costs": round(state["costs"], 2),
-                              "closed": state["exits"], "disqualified": m["drawdown"] > DROP})
+                              "closed": state["exits"], "disqualified": m["drawdown"] > DROP,
+                              **equals([d["returns"][h] for d in days], [d["basket"] for d in days], [d["state"][h]["exposure"] for d in days if d["state"] and h in d["state"]])})
             lines.sort(key=lambda r: -r["net"])
             lines += [{"strategy": "· 20 largest, equal parts, free", **measures([d["basket"] for d in days])},
                       {"strategy": "· most traded (BTC, as a rule)", **measures([d["leader"] for d in days])}, {"strategy": "· dollars", "net": 0.0, "drawdown": 0.0}]
