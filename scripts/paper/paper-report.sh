@@ -52,7 +52,10 @@ PORTFOLIOS="$(q portfolios "select id, strategy, params, initial_usd, ticks, tra
 TICKS="$(q ticks "select portfolio_id, bar_time, equity_usd from paper_tick order by portfolio_id, bar_time")"
 GAP="$(q gap "select count(*), count(deviation_bps), round(avg(abs(deviation_bps))::numeric, 2), max(abs(deviation_bps)) from paper_price_check")"
 
-REPORT="$(PORTFOLIOS="$PORTFOLIOS" TICKS="$TICKS" GAP="$GAP" NOW="$NOW" python3 - <<'PY'
+# the ticks go through a file: one environment variable holds 128 KiB, and the window outgrew it
+TICKS_FILE="$(mktemp)"; trap 'rm -f "$TICKS_FILE"' EXIT
+printf '%s\n' "$TICKS" > "$TICKS_FILE"
+REPORT="$(PORTFOLIOS="$PORTFOLIOS" TICKS_FILE="$TICKS_FILE" GAP="$GAP" NOW="$NOW" python3 - <<'PY'
 import os
 from collections import defaultdict, OrderedDict
 from datetime import datetime, timedelta, timezone
@@ -75,7 +78,7 @@ for line in os.environ["PORTFOLIOS"].splitlines():
     ports[pid] = dict(strategy=strat, params=params, initial=Decimal(init), ticks=int(ticks), trades=int(trades),
                       costs=Decimal(costs), started=ts(started), last=ts(last))
 series = defaultdict(list)
-for line in os.environ["TICKS"].splitlines():
+for line in open(os.environ["TICKS_FILE"]).read().splitlines():
     if not line.strip():
         continue
     pid, bar, eq = line.split("|")
@@ -138,6 +141,10 @@ for pid in measured:
     lines.append(f"{pid} | {p['final']:.2f} | {p['pnl']:+.2f} | {p['ret']:+.2f}% | {p['mdd']:.2f}% | {wr:+.2f}% ({wd}) | "
                  f"{p['trades']} | {p['costs']:.2f} | {beats(pid, 'hold-sol')} | {beats(pid, 'hold-usdc')}")
 n, both, mean, mx = (os.environ["GAP"].strip().split("|") + ["", "", "", ""])[:4]
+# hourly candles between the first and the last applied that never were: a hole in the window (CRYPTO-21)
+holes = {pid: int((ports[pid]["last"] - ports[pid]["started"]).total_seconds() // 3600) + 1 - ports[pid]["ticks"] for pid in measured}
+if any(holes.values()):
+    lines += ["", "⚠ velas faltantes en la ventana: " + ", ".join(f"{pid} {n}" for pid, n in holes.items() if n)]
 lines += [
     "",
     f"Coinbase vs Jupiter: {n or 0} chequeos, {both or 0} con ambos precios, desvío medio |{mean or '—'}| bps, máximo |{mx or '—'}| bps.",

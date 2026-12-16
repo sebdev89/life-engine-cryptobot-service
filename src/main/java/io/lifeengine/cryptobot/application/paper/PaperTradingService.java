@@ -45,8 +45,8 @@ import reactor.core.publisher.Mono;
  * same {@link Execution} fill model as the backtester. No wallet, no signer, no chain, no money: every decision is
  * a row in {@code paper_tick} and the verdict ("beats doing nothing, net of costs") is computed from those rows.
  *
- * <p>One {@link #tick} applies every closed candle a portfolio has not seen yet (up to {@code maxCatchUpBars},
- * so a restart catches up instead of skipping), in order, idempotently: a candle already applied is refused by
+ * <p>One {@link #tick} applies every closed candle a portfolio has not seen yet (in passes of {@code maxCatchUpBars},
+ * so a restart catches up instead of skipping, however long the outage), in order, idempotently: a candle already applied is refused by
  * the store. A new portfolio starts at the latest closed candle — never in the past. Each tick also records
  * Coinbase spot next to Jupiter's on-chain price (the CEX-vs-Solana gap the backtest cannot see).
  */
@@ -61,6 +61,7 @@ public class PaperTradingService {
     public static final String METRIC_RETURN = "cryptobot.paper.return.pct";
     public static final String METRIC_TICKS = "cryptobot.paper.ticks";
     public static final String METRIC_LAST_BAR = "cryptobot.paper.last.bar.epoch.seconds";
+    public static final String METRIC_MISSING = "cryptobot.paper.missing.bars";
     public static final String METRIC_DEVIATION = "cryptobot.paper.price.deviation.bps";
 
     private final CoinbaseCandleHistory history;
@@ -98,30 +99,58 @@ public class PaperTradingService {
 
     public record TickResult(Instant closedUpTo, int candles, List<Advance> portfolios) {}
 
-    /** Applies every closed candle each configured portfolio has not seen yet. */
+    /**
+     * Applies every closed candle each configured portfolio has not seen yet, oldest first, in passes of at most
+     * {@code maxCatchUpBars}: an outage longer than one pass is caught up whole instead of jumped over (CRYPTO-21).
+     */
     public Mono<TickResult> tick() {
         long g = props.granularity().toSeconds();
         Instant to = Instant.ofEpochSecond(clock.instant().getEpochSecond() / g * g);
-        Instant floor = to.minusSeconds(g * props.maxCatchUpBars());
         return repo.findAll().collectMap(Portfolio::id).flatMap(stored -> {
             Instant from = to.minusSeconds(g);
             for (PortfolioDef def : props.portfolios()) {
                 Portfolio p = stored.get(def.id());
-                if (p != null && p.lastBarTime().plusSeconds(g).isBefore(from)) {
+                // a PARAMS_CHANGED portfolio never advances: following it would re-read an ever longer window
+                if (p != null && matches(p, def) && p.lastBarTime().plusSeconds(g).isBefore(from)) {
                     from = p.lastBarTime().plusSeconds(g);
                 }
             }
-            Instant start = from.isBefore(floor) ? floor : from;
-            return history.closes(product, props.granularity(), start, to)
-                    .flatMap(bars -> Flux.fromIterable(props.portfolios())
-                            .concatMap(def -> advance(def, stored.get(def.id()), bars))
-                            .collectList()
-                            .flatMap(advances -> (bars.isEmpty() ? Mono.<Void>empty() : priceCheck(bars.get(bars.size() - 1).time()))
-                                    .thenReturn(new TickResult(to, bars.size(), advances))));
+            return catchUp(from, to, stored, new TickResult(to, 0, List.of()));
         });
     }
 
-    private Mono<Advance> advance(PortfolioDef def, Portfolio stored, List<PriceBar> bars) {
+    private Mono<TickResult> catchUp(Instant from, Instant to, Map<String, Portfolio> stored, TickResult soFar) {
+        Instant limit = from.plusSeconds(props.granularity().toSeconds() * props.maxCatchUpBars());
+        boolean last = !limit.isBefore(to);
+        Instant end = last ? to : limit;
+        return history.closes(product, props.granularity(), from, end).flatMap(bars -> {
+            if (!last && bars.isEmpty()) {
+                // a whole pass without one candle is the source failing, not a quiet market: retry on the next tick, skip nothing
+                return Mono.error(new IllegalStateException("no candles from " + from + " to " + end));
+            }
+            return Flux.fromIterable(props.portfolios())
+                    .concatMap(def -> advance(def, stored.get(def.id()), bars, last))
+                    .collectList()
+                    .flatMap(advances -> {
+                        TickResult total = merge(soFar, bars.size(), advances);
+                        if (!last) {
+                            return repo.findAll().collectMap(Portfolio::id).flatMap(now -> catchUp(end, to, now, total));
+                        }
+                        return (bars.isEmpty() ? Mono.<Void>empty() : priceCheck(bars.get(bars.size() - 1).time())).thenReturn(total);
+                    });
+        });
+    }
+
+    private static TickResult merge(TickResult soFar, int candles, List<Advance> pass) {
+        List<Advance> out = new ArrayList<>();
+        for (Advance a : pass) {
+            int before = soFar.portfolios().stream().filter(p -> p.portfolioId().equals(a.portfolioId())).mapToInt(Advance::candles).sum();
+            out.add(before > 0 ? new Advance(a.portfolioId(), Outcome.ADVANCED, before + a.candles()) : a);
+        }
+        return new TickResult(soFar.closedUpTo(), soFar.candles() + candles, out);
+    }
+
+    private Mono<Advance> advance(PortfolioDef def, Portfolio stored, List<PriceBar> bars, boolean lastPass) {
         BacktestStrategy strategy = Strategies.named(def.strategy(), def.targetSolWeight(), def.bandBps(), def.dcaAmountUsd(), def.dcaEveryBars());
         String params = Strategies.params(strategy);
         if (stored != null && !matches(stored, strategy, params)) {
@@ -133,7 +162,7 @@ public class PaperTradingService {
         }
         List<PriceBar> pending = new ArrayList<>();
         if (stored == null) {
-            if (!bars.isEmpty()) {
+            if (lastPass && !bars.isEmpty()) {
                 pending.add(bars.get(bars.size() - 1));
             }
         } else {
@@ -150,6 +179,10 @@ public class PaperTradingService {
                     Step step = step(def.id(), strategy, params, fees, before, bar);
                     return repo.record(step.after(), step.tick(), before == null).then(Mono.fromRunnable(() -> {
                         state.set(step.after());
+                        int skipped = missingBars(step.after()) - (before == null ? 0 : missingBars(before));
+                        if (skipped > 0) {
+                            log.warn("paper_gap portfolio={} missing={} after={} before={}", def.id(), skipped, before.lastBarTime(), bar.time());
+                        }
                         publish(def.id(), step.after(), step.tick().equityUsd());
                     }));
                 })
@@ -193,6 +226,16 @@ public class PaperTradingService {
         return new Step(after, tick);
     }
 
+    /** Candles between the first and the last applied that were never applied: holes in the window, 0 when it is complete. */
+    private int missingBars(Portfolio p) {
+        return (int) (Duration.between(p.startedAt(), p.lastBarTime()).toSeconds() / props.granularity().toSeconds()) + 1 - p.ticks();
+    }
+
+    private boolean matches(Portfolio p, PortfolioDef d) {
+        BacktestStrategy s = Strategies.named(d.strategy(), d.targetSolWeight(), d.bandBps(), d.dcaAmountUsd(), d.dcaEveryBars());
+        return matches(p, s, Strategies.params(s));
+    }
+
     private boolean matches(Portfolio p, BacktestStrategy strategy, String params) {
         return p.strategy().equals(strategy.id())
                 && p.params().equals(params)
@@ -229,6 +272,7 @@ public class PaperTradingService {
         gauge(METRIC_EQUITY, id).set(equity.doubleValue());
         gauge(METRIC_RETURN, id).set(equity.subtract(p.initialUsd()).multiply(BigDecimal.valueOf(100)).divide(p.initialUsd(), MC).doubleValue());
         gauge(METRIC_LAST_BAR, id).set((double) p.lastBarTime().getEpochSecond());
+        gauge(METRIC_MISSING, id).set((double) missingBars(p));
     }
 
     private AtomicReference<Double> gauge(String name, String tag) {
@@ -250,6 +294,7 @@ public class PaperTradingService {
             Instant startedAt,
             Instant lastBarTime,
             int ticks,
+            int missingBars,
             Duration window,
             BacktestResult metrics,
             Boolean beatsHoldSol,
@@ -270,17 +315,14 @@ public class PaperTradingService {
 
     private PortfolioReport measured(Portfolio p, List<Tick> ticks) {
         Optional<PortfolioDef> def = props.portfolios().stream().filter(d -> d.id().equals(p.id())).findFirst();
-        String status = def.map(d -> {
-            BacktestStrategy s = Strategies.named(d.strategy(), d.targetSolWeight(), d.bandBps(), d.dcaAmountUsd(), d.dcaEveryBars());
-            return matches(p, s, Strategies.params(s)) ? "ACTIVE" : "PARAMS_CHANGED";
-        }).orElse("RETIRED");
+        String status = def.map(d -> matches(p, d) ? "ACTIVE" : "PARAMS_CHANGED").orElse("RETIRED");
         BacktestResult metrics = null;
         if (ticks.size() >= 2) {
             List<PriceBar> bars = ticks.stream().map(t -> new PriceBar(t.barTime(), t.close())).toList();
             List<Performance.Mark> marks = ticks.stream().map(t -> new Performance.Mark(t.equityUsd(), t.solWeight())).toList();
             metrics = Performance.measure(p.strategy(), bars, p.initialUsd(), marks, p.trades(), p.costsUsd(), new Holdings(p.sol(), p.usdc()));
         }
-        return new PortfolioReport(p.id(), status, p.strategy(), p.params(), p.startedAt(), p.lastBarTime(), p.ticks(),
+        return new PortfolioReport(p.id(), status, p.strategy(), p.params(), p.startedAt(), p.lastBarTime(), p.ticks(), missingBars(p),
                 Duration.between(p.startedAt(), p.lastBarTime()), metrics, null, null);
     }
 
@@ -288,7 +330,7 @@ public class PaperTradingService {
     private List<PortfolioReport> compared(List<PortfolioReport> all) {
         List<PortfolioReport> out = new ArrayList<>();
         for (PortfolioReport r : all) {
-            out.add(new PortfolioReport(r.id(), r.status(), r.strategy(), r.params(), r.startedAt(), r.lastBarTime(), r.ticks(), r.window(),
+            out.add(new PortfolioReport(r.id(), r.status(), r.strategy(), r.params(), r.startedAt(), r.lastBarTime(), r.ticks(), r.missingBars(), r.window(),
                     r.metrics(), beats(r, all, "hold-sol"), beats(r, all, "hold-usdc")));
         }
         return out;

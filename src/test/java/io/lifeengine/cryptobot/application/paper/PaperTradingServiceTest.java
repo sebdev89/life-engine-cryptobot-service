@@ -45,6 +45,8 @@ import org.springframework.web.reactive.function.client.WebClient;
 class PaperTradingServiceTest {
 
     private static final Instant DAY = Instant.parse("2026-10-20T00:00:00Z");
+    private final Map<Instant, String> closes = new TreeMap<>(CLOSES);
+
     private static final Map<Instant, String> CLOSES = new TreeMap<>(Map.of(
             DAY.plusSeconds(11 * 3600), "100", DAY.plusSeconds(12 * 3600), "110",
             DAY.plusSeconds(13 * 3600), "120", DAY.plusSeconds(14 * 3600), "90"));
@@ -88,7 +90,7 @@ class PaperTradingServiceTest {
                     Instant from = Instant.parse(request.getRequestUrl().queryParameter("start"));
                     Instant to = Instant.parse(request.getRequestUrl().queryParameter("end"));
                     StringBuilder body = new StringBuilder("[");
-                    CLOSES.entrySet().stream()
+                    closes.entrySet().stream()
                             .filter(e -> !e.getKey().isBefore(from) && !e.getKey().isAfter(to))
                             .sorted(Map.Entry.<Instant, String>comparingByKey().reversed())
                             .forEach(e -> body.append(body.length() > 1 ? "," : "")
@@ -254,5 +256,93 @@ class PaperTradingServiceTest {
         assertThat(report.priceGap().checks()).isEqualTo(2);
         assertThat(report.priceGap().maxAbsDeviationBps()).isEqualTo(50);
         assertThat(meters.find(PaperTradingService.METRIC_EQUITY).tag("portfolio", "hold-sol").gauge().value()).isEqualTo(900.0);
+    }
+
+    /** Closes for {@code hours} hourly candles from 11:00, a saw-tooth that makes the band and the DCA trade. */
+    private void fill(int hours) {
+        closes.clear();
+        for (int i = 0; i < hours; i++) {
+            closes.put(DAY.plusSeconds((11 + i) * 3600L), String.valueOf(100 + (i % 50)));
+        }
+    }
+
+    @Test
+    @DisplayName("CRYPTO-21: a 20-day outage is caught up whole, in order, and ends exactly where the backtester ends")
+    void catchesUpAnOutageLongerThanOnePass() {
+        fill(481);
+        MovingClock clock = new MovingClock(DAY.plusSeconds(12 * 3600 + 300));
+        PaperTradingService s = service(clock);
+        s.tick().block();
+
+        clock.now = DAY.plusSeconds((11 + 481) * 3600L + 300);
+        PaperTradingService.TickResult r = s.tick().block();
+
+        assertThat(r.candles()).isEqualTo(480);
+        assertThat(r.portfolios()).hasSize(4).allSatisfy(a -> {
+            assertThat(a.outcome()).isEqualTo(Outcome.ADVANCED);
+            assertThat(a.candles()).isEqualTo(480);
+        });
+        assertThat(repo.ticks("band-50-500").collectList().block()).extracting(Tick::barTime).containsExactlyElementsOf(closes.keySet());
+        assertThat(s.report().block().portfolios()).extracting(PaperTradingService.PortfolioReport::missingBars).containsOnly(0);
+
+        List<PriceBar> bars = closes.entrySet().stream().map(e -> new PriceBar(e.getKey(), new BigDecimal(e.getValue()))).toList();
+        BacktestResult backtest = Backtester.run(bars, Strategies.bandRebalance(new BigDecimal("0.5"), 500), new BigDecimal("1000"), FeeModel.DEFAULT);
+        assertThat(repo.find("band-50-500").block().trades()).isEqualTo(backtest.trades()).isPositive();
+        assertThat(repo.find("band-50-500").block().usdc()).isEqualByComparingTo(backtest.finalUsdc());
+    }
+
+    @Test
+    @DisplayName("CRYPTO-21: candles the source does not have are skipped but counted, in the report and in the gauge")
+    void countsCandlesTheSourceDoesNotHave() {
+        fill(10);
+        closes.remove(DAY.plusSeconds(15 * 3600));
+        closes.remove(DAY.plusSeconds(16 * 3600));
+        MovingClock clock = new MovingClock(DAY.plusSeconds(12 * 3600 + 300));
+        PaperTradingService s = service(clock);
+        s.tick().block();
+        clock.now = DAY.plusSeconds(21 * 3600 + 300);
+        s.tick().block();
+
+        assertThat(s.report().block().portfolios()).extracting(PaperTradingService.PortfolioReport::missingBars).containsOnly(2);
+        assertThat(meters.find(PaperTradingService.METRIC_MISSING).tag("portfolio", "hold-sol").gauge().value()).isEqualTo(2.0);
+    }
+
+    @Test
+    @DisplayName("CRYPTO-21: a whole pass without candles is a source failure: nothing advances, and the next tick recovers it all")
+    void anEmptyPassIsRetriedNotSkipped() {
+        fill(400);
+        Map<Instant, String> all = new TreeMap<>(closes);
+        MovingClock clock = new MovingClock(DAY.plusSeconds(12 * 3600 + 300));
+        PaperTradingService s = service(clock);
+        s.tick().block();
+
+        closes.keySet().removeIf(t -> t.isAfter(DAY.plusSeconds(11 * 3600)) && t.isBefore(DAY.plusSeconds(300 * 3600)));
+        clock.now = DAY.plusSeconds(411 * 3600L + 300);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> s.tick().block()).hasMessageContaining("no candles from");
+        assertThat(repo.find("hold-sol").block().ticks()).isEqualTo(1);
+
+        closes.putAll(all);
+        s.tick().block();
+        assertThat(repo.find("hold-sol").block().ticks()).isEqualTo(400);
+    }
+
+    @Test
+    @DisplayName("CRYPTO-21: a portfolio stopped by a params change does not drag the window; a new one still starts at the latest candle")
+    void stoppedAndNewPortfoliosDuringCatchUp() {
+        fill(400);
+        MovingClock clock = new MovingClock(DAY.plusSeconds(12 * 3600 + 300));
+        service(clock, List.of(new PortfolioDef("band", "band-rebalance", new BigDecimal("0.5"), 500, null, null),
+                new PortfolioDef("hold-sol", "hold-sol", null, null, null, null))).tick().block();
+
+        clock.now = DAY.plusSeconds(411 * 3600L + 300);
+        PaperTradingService changed = service(clock, List.of(new PortfolioDef("band", "band-rebalance", new BigDecimal("0.5"), 900, null, null),
+                new PortfolioDef("hold-sol", "hold-sol", null, null, null, null), new PortfolioDef("hold-usdc", "hold-usdc", null, null, null, null)));
+        changed.tick().block();
+
+        assertThat(repo.find("band").block().ticks()).isEqualTo(1);
+        assertThat(repo.find("hold-sol").block().ticks()).isEqualTo(400);
+        assertThat(repo.find("hold-usdc").block().ticks()).isEqualTo(1);
+        assertThat(repo.find("hold-usdc").block().startedAt()).isEqualTo(DAY.plusSeconds(410 * 3600L));
+        assertThat(changed.tick().block().candles()).isEqualTo(1);
     }
 }
